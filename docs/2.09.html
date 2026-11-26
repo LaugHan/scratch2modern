@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.09 长上下文 · scratch2modern</title>
+<meta name="description" content="2.09：长上下文。RoPE 的位置插值、调大 base、YaRN，以及前沿模型分阶段拉长上下文的做法。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="2.09 长上下文 · scratch2modern">
+<meta property="og:description" content="2.09：长上下文。RoPE 的位置插值、调大 base、YaRN，以及前沿模型分阶段拉长上下文的做法。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="2.09"><ol class="subs" hidden><li><a href="#what">难在哪</a></li><li><a href="#rope">怎么调 RoPE</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#sched">分阶段拉长</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第二章 · 模型结构</div>
+<h2>2.09 长上下文</h2>
+<div class="summary"><div><span class="k">这一节</span>怎么把 1024 训练出来的模型拉到几十万、上百万个 token</div><div><span class="k">状态</span>只讲原理和前沿做法，没有做实验；2.02 的外推实验就是这里要解决的问题</div></div>
+
+<p>2.02 的最后看到：用 1024 长的序列训练出来的 RoPE 模型，一拉到 2048、4096，loss 就往上爬；ALiBi 不变坏，但也用不上多出来的上文。现在的模型都号称能读 12.8 万、甚至 100 万个 token，它们是怎么做到的？这一节没有我们自己的实验，只讲原理和前沿做法。</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 260" role="img" aria-label="2.02 的模型拉到 4096">
+<line class="grid" x1="56" x2="540" y1="201.5" y2="201.5"/><text class="tick" x="48" y="205.5" text-anchor="end">3.5</text>
+<line class="grid" x1="56" x2="540" y1="139.0" y2="139.0"/><text class="tick" x="48" y="143.0" text-anchor="end">4</text>
+<line class="grid" x1="56" x2="540" y1="76.5" y2="76.5"/><text class="tick" x="48" y="80.5" text-anchor="end">4.5</text>
+<line class="grid" x1="56" x2="540" y1="14.0" y2="14.0"/><text class="tick" x="48" y="18.0" text-anchor="end">5</text>
+<text class="tick" x="56.0" y="232" text-anchor="middle">0</text>
+<text class="tick" x="177.0" y="232" text-anchor="middle">1024</text>
+<text class="tick" x="298.0" y="232" text-anchor="middle">2048</text>
+<text class="tick" x="419.0" y="232" text-anchor="middle">3072</text>
+<text class="tick" x="540.0" y="232" text-anchor="middle">4096</text>
+<text class="tick" x="298" y="254" text-anchor="middle">位置</text>
+<text class="tick" x="12" y="114" text-anchor="middle" transform="rotate(-90 12 114)">loss</text>
+<path class="l2" d="M59.8,128.3 L61.7,150.5 L63.6,152.5 L65.5,167.6 L67.3,168.0 L69.2,168.2 L71.1,168.6 L73.0,162.8 L74.9,168.8 L76.8,172.1 L78.7,176.4 L80.6,180.4 L82.5,182.3 L84.4,183.9 L86.2,188.7 L88.1,187.6 L90.0,190.4 L91.9,191.4 L93.8,186.5 L95.7,184.9 L97.6,186.8 L99.5,186.1 L101.4,188.9 L103.3,187.7 L105.2,183.0 L107.0,181.9 L108.9,180.3 L110.8,187.4 L112.7,184.2 L114.6,188.6 L116.5,191.5 L118.4,190.5 L120.3,190.1 L122.2,181.5 L124.1,178.9 L126.0,174.8 L127.8,182.1 L129.7,181.9 L131.6,178.9 L133.5,178.7 L135.4,175.5 L137.3,180.3 L139.2,179.4 L141.1,181.7 L143.0,186.4 L144.9,183.4 L146.8,187.7 L148.6,186.9 L150.5,179.4 L152.4,181.1 L154.3,177.8 L156.2,177.0 L158.1,178.4 L160.0,178.1 L161.9,185.7 L163.8,187.5 L165.7,191.1 L167.5,195.5 L169.4,194.0 L171.3,195.7 L173.2,196.7 L175.1,198.8 L177.0,191.8 L178.9,190.8 L180.8,188.6 L182.7,186.8 L184.6,189.9 L186.5,192.2 L188.3,190.1 L190.2,184.7 L192.1,185.3 L194.0,182.1 L195.9,187.9 L197.8,191.5 L199.7,189.1 L201.6,192.7 L203.5,183.4 L205.4,184.6 L207.2,187.4 L209.1,184.3 L211.0,187.6 L212.9,183.6 L214.8,177.7 L216.7,172.3 L218.6,166.6 L220.5,161.2 L222.4,158.8 L224.3,156.7 L226.2,154.2 L228.0,151.5 L229.9,149.5 L231.8,144.9 L233.7,141.4 L235.6,143.9 L237.5,144.0 L239.4,138.7 L241.3,141.4 L243.2,136.4 L245.1,134.5 L247.0,138.9 L248.8,134.6 L250.7,131.0 L252.6,126.5 L254.5,126.6 L256.4,125.1 L258.3,125.5 L260.2,126.1 L262.1,121.3 L264.0,119.6 L265.9,116.7 L267.8,111.1 L269.6,108.9 L271.5,104.4 L273.4,100.7 L275.3,98.9 L277.2,98.2 L279.1,97.7 L281.0,95.4 L282.9,96.5 L284.8,93.7 L286.7,96.1 L288.5,101.2 L290.4,102.5 L292.3,101.2 L294.2,96.5 L296.1,90.0 L298.0,86.1 L299.9,85.4 L301.8,84.9 L303.7,82.2 L305.6,81.5 L307.5,79.9 L309.3,75.3 L311.2,74.9 L313.1,71.6 L315.0,64.1 L316.9,62.2 L318.8,63.1 L320.7,63.0 L322.6,69.8 L324.5,74.3 L326.4,72.4 L328.2,72.0 L330.1,73.7 L332.0,70.1 L333.9,66.1 L335.8,62.3 L337.7,55.7 L339.6,56.3 L341.5,63.2 L343.4,65.5 L345.3,72.0 L347.2,69.2 L349.0,64.9 L350.9,59.9 L352.8,48.3 L354.7,43.5 L356.6,44.0 L358.5,47.2 L360.4,51.6 L362.3,51.6 L364.2,47.3 L366.1,45.6 L368.0,42.5 L369.8,38.3 L371.7,35.2 L373.6,34.3 L375.5,34.0 L377.4,42.6 L379.3,40.8 L381.2,37.7 L383.1,34.7 L385.0,26.1 L386.9,31.1 L388.8,30.2 L390.6,33.1 L392.5,34.8 L394.4,29.3 L396.3,27.1 L398.2,20.6 L400.1,21.0 L402.0,22.9 L403.9,21.3 L405.8,24.1 L407.7,24.0 L409.5,18.4 L411.4,21.7 L413.3,22.8 L415.2,17.7 L417.1,18.5 L419.0,14.0 L420.9,14.0 L422.8,14.0 L424.7,14.0 L426.6,14.0 L428.5,14.0 L430.3,14.0 L432.2,14.0 L434.1,14.0 L436.0,14.0 L437.9,14.0 L439.8,14.0 L441.7,14.0 L443.6,14.0 L445.5,14.0 L447.4,14.0 L449.2,14.0 L451.1,14.0 L453.0,14.0 L454.9,14.0 L456.8,14.0 L458.7,14.0 L460.6,14.0 L462.5,14.0 L464.4,14.0 L466.3,14.0 L468.2,14.0 L470.0,14.0 L471.9,14.0 L473.8,14.0 L475.7,14.0 L477.6,14.0 L479.5,14.0 L481.4,14.0 L483.3,14.0 L485.2,14.0 L487.1,14.0 L489.0,14.0 L490.8,14.0 L492.7,14.0 L494.6,14.0 L496.5,14.0 L498.4,14.0 L500.3,14.0 L502.2,14.0 L504.1,14.0 L506.0,14.0 L507.9,14.0 L509.8,14.0 L511.6,14.0 L513.5,14.0 L515.4,14.0 L517.3,14.0 L519.2,14.0 L521.1,14.0 L523.0,14.0 L524.9,14.0 L526.8,14.0 L528.7,14.0 L530.5,14.0 L532.4,14.0 L534.3,14.0 L536.2,14.0"/>
+<path class="avg" d="M59.8,126.9 L61.7,146.9 L63.6,148.1 L65.5,161.7 L67.3,162.8 L69.2,163.2 L71.1,164.1 L73.0,158.6 L74.9,165.0 L76.8,168.7 L78.7,172.4 L80.6,176.6 L82.5,177.3 L84.4,178.8 L86.2,183.9 L88.1,182.3 L90.0,185.4 L91.9,186.4 L93.8,181.9 L95.7,180.9 L97.6,182.2 L99.5,181.2 L101.4,183.4 L103.3,181.6 L105.2,177.5 L107.0,175.9 L108.9,173.4 L110.8,181.7 L112.7,180.5 L114.6,185.0 L116.5,189.0 L118.4,187.2 L120.3,185.3 L122.2,177.8 L124.1,175.3 L126.0,172.1 L127.8,179.1 L129.7,179.0 L131.6,176.9 L133.5,176.8 L135.4,173.9 L137.3,178.5 L139.2,176.4 L141.1,177.0 L143.0,181.4 L144.9,177.4 L146.8,182.6 L148.6,182.5 L150.5,174.6 L152.4,177.2 L154.3,173.3 L156.2,173.9 L158.1,176.1 L160.0,176.4 L161.9,184.1 L163.8,185.0 L165.7,187.4 L167.5,190.9 L169.4,189.6 L171.3,191.4 L173.2,193.0 L175.1,195.2 L177.0,188.0 L178.9,187.6 L180.8,185.9 L182.7,182.8 L184.6,185.8 L186.5,188.3 L188.3,186.3 L190.2,183.1 L192.1,184.3 L194.0,179.7 L195.9,184.9 L197.8,189.3 L199.7,187.8 L201.6,192.6 L203.5,184.9 L205.4,186.7 L207.2,188.9 L209.1,187.1 L211.0,192.1 L212.9,190.3 L214.8,188.8 L216.7,187.5 L218.6,186.1 L220.5,183.2 L222.4,181.8 L224.3,181.7 L226.2,179.6 L228.0,178.7 L229.9,179.0 L231.8,176.5 L233.7,174.9 L235.6,179.5 L237.5,182.2 L239.4,179.7 L241.3,183.9 L243.2,181.1 L245.1,180.2 L247.0,183.8 L248.8,182.4 L250.7,181.0 L252.6,178.7 L254.5,182.8 L256.4,183.5 L258.3,185.2 L260.2,188.8 L262.1,182.9 L264.0,183.2 L265.9,184.6 L267.8,182.8 L269.6,183.9 L271.5,180.8 L273.4,178.5 L275.3,178.8 L277.2,181.5 L279.1,182.5 L281.0,182.0 L282.9,182.3 L284.8,181.0 L286.7,184.7 L288.5,187.0 L290.4,190.7 L292.3,189.2 L294.2,185.6 L296.1,183.5 L298.0,179.2 L299.9,181.3 L301.8,183.5 L303.7,181.4 L305.6,181.9 L307.5,180.6 L309.3,177.6 L311.2,176.6 L313.1,177.1 L315.0,172.3 L316.9,171.2 L318.8,173.4 L320.7,173.1 L322.6,177.9 L324.5,181.2 L326.4,182.6 L328.2,183.1 L330.1,187.0 L332.0,187.0 L333.9,186.3 L335.8,182.4 L337.7,176.9 L339.6,180.7 L341.5,188.8 L343.4,193.8 L345.3,201.6 L347.2,197.5 L349.0,191.7 L350.9,186.3 L352.8,177.0 L354.7,175.5 L356.6,174.1 L358.5,179.2 L360.4,184.0 L362.3,182.2 L364.2,178.8 L366.1,176.3 L368.0,174.4 L369.8,172.1 L371.7,171.2 L373.6,171.5 L375.5,170.8 L377.4,175.0 L379.3,175.1 L381.2,174.1 L383.1,169.8 L385.0,164.4 L386.9,170.6 L388.8,170.1 L390.6,175.7 L392.5,178.0 L394.4,175.9 L396.3,176.2 L398.2,170.1 L400.1,174.7 L402.0,173.1 L403.9,171.2 L405.8,175.0 L407.7,175.3 L409.5,171.5 L411.4,173.3 L413.3,176.4 L415.2,172.0 L417.1,174.1 L419.0,172.4 L420.9,169.0 L422.8,176.3 L424.7,183.2 L426.6,187.8 L428.5,189.1 L430.3,188.0 L432.2,186.6 L434.1,183.4 L436.0,180.7 L437.9,178.0 L439.8,175.8 L441.7,178.1 L443.6,184.0 L445.5,184.7 L447.4,189.0 L449.2,186.7 L451.1,184.4 L453.0,183.3 L454.9,180.1 L456.8,184.4 L458.7,186.1 L460.6,184.1 L462.5,184.2 L464.4,184.7 L466.3,186.0 L468.2,191.4 L470.0,192.9 L471.9,190.9 L473.8,189.3 L475.7,186.7 L477.6,180.9 L479.5,182.5 L481.4,181.6 L483.3,184.6 L485.2,185.8 L487.1,184.2 L489.0,184.3 L490.8,185.0 L492.7,185.1 L494.6,186.0 L496.5,185.0 L498.4,178.9 L500.3,179.9 L502.2,177.8 L504.1,177.9 L506.0,185.8 L507.9,185.6 L509.8,185.5 L511.6,188.5 L513.5,182.5 L515.4,178.1 L517.3,179.2 L519.2,175.4 L521.1,179.0 L523.0,189.2 L524.9,191.4 L526.8,193.6 L528.7,187.9 L530.5,184.7 L532.4,183.6 L534.3,181.8 L536.2,183.0"/>
+<text class="lab" x="548" y="18.0">RoPE</text>
+<text class="lab" x="548" y="187.0">ALiBi</text>
+</svg></figure>
+<p class="cap">复习 2.02：两种位置编码在 4096 长的窗口里每个位置的 loss（64 个位置的滑动平均）。1024 是训练长度。</p>
+
+<h3 id="what">难在哪</h3>
+<ol class="plain">
+  <li><b>位置编码没见过那么远的距离。</b>2.02 量过：RoPE 里转得慢的那 14 对维度，在训练的 1024 个位置里一圈都没转完，超过训练长度就转到了从没见过的角度。</li>
+  <li><b>算不起。</b>全注意力的计算随长度平方增长，用 100 万长的序列从头训练根本不现实。2.08 的各种混搭解决的是这一条。</li>
+  <li><b>数据不够长。</b>网页、文章大多只有几千个 token，几十万 token 长、而且前后真的相关的文档很少。</li>
+  <li><b>能读进去不等于会用。</b>模型可能只盯着开头和结尾，中间的内容视而不见。</li>
+</ol>
+<p>大模型的做法都是：<b>大部分训练用短序列，最后用少量长序列"拉长"，同时调整位置编码</b>，让模型在新的长度上不至于从零学起。</p>
+
+<h3 id="rope">怎么调 RoPE</h3>
+<p>要把训练长度从 L 拉到 s·L，有三类思路：</p>
+<ul class="plain">
+  <li><b>位置插值</b>（Chen 等 2023）：把位置 t 当成 t / s 来转，所有维度的转速都乘 1/s。最远的距离被压回训练见过的范围。问题是转得快的维度也被放慢了，相邻 token 之间的角度差变小，模型分不清"紧挨着"和"隔一个"。</li>
+  <li><b>调大 base</b>（"NTK-aware"，2023 年社区提出）：把 10000 换成一个更大的数。转得快的维度几乎不变，转得慢的维度被放慢得最多。Llama 3 的 50 万、Qwen3.5 的 1000 万，都是这条路的延伸。</li>
+  <li><b>YaRN</b>（Peng 等 2023）：按每一对维度在训练长度里转了几圈分别处理。转了很多圈的（快的）完全不动，一圈都没转完的（慢的）做位置插值，中间的平滑过渡；另外把注意力的打分整体乘一个略大于 1 的系数，抵消序列变长后 softmax 被摊薄的影响。</li>
+</ul>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 300" role="img" aria-label="三种方法把每一对维度的转速乘上多少">
+<line class="grid" x1="56" x2="540" y1="254.0" y2="254.0"/><text class="tick" x="48" y="258.0" text-anchor="end">0</text>
+<line class="grid" x1="56" x2="540" y1="196.9" y2="196.9"/><text class="tick" x="48" y="200.9" text-anchor="end">0.25</text>
+<line class="grid" x1="56" x2="540" y1="139.7" y2="139.7"/><text class="tick" x="48" y="143.7" text-anchor="end">0.5</text>
+<line class="grid" x1="56" x2="540" y1="82.6" y2="82.6"/><text class="tick" x="48" y="86.6" text-anchor="end">0.75</text>
+<line class="grid" x1="56" x2="540" y1="25.4" y2="25.4"/><text class="tick" x="48" y="29.4" text-anchor="end">1</text>
+<text class="tick" x="56.0" y="272" text-anchor="middle">0</text>
+<text class="tick" x="118.5" y="272" text-anchor="middle">4</text>
+<text class="tick" x="180.9" y="272" text-anchor="middle">8</text>
+<text class="tick" x="243.4" y="272" text-anchor="middle">12</text>
+<text class="tick" x="305.8" y="272" text-anchor="middle">16</text>
+<text class="tick" x="368.3" y="272" text-anchor="middle">20</text>
+<text class="tick" x="430.7" y="272" text-anchor="middle">24</text>
+<text class="tick" x="493.2" y="272" text-anchor="middle">28</text>
+<text class="tick" x="540.0" y="272" text-anchor="middle">31</text>
+<text class="tick" x="298" y="294" text-anchor="middle">第几对维度（左边转得快，右边转得慢）</text>
+<text class="tick" x="12" y="134" text-anchor="middle" transform="rotate(-90 12 134)">转速 × 多少</text>
+<path class="s3" d="M56.0,196.9 L71.6,196.9 L87.2,196.9 L102.8,196.9 L118.5,196.9 L134.1,196.9 L149.7,196.9 L165.3,196.9 L180.9,196.9 L196.5,196.9 L212.1,196.9 L227.7,196.9 L243.4,196.9 L259.0,196.9 L274.6,196.9 L290.2,196.9 L305.8,196.9 L321.4,196.9 L337.0,196.9 L352.6,196.9 L368.3,196.9 L383.9,196.9 L399.5,196.9 L415.1,196.9 L430.7,196.9 L446.3,196.9 L461.9,196.9 L477.5,196.9 L493.2,196.9 L508.8,196.9 L524.4,196.9 L540.0,196.9"/>
+<path class="l2" d="M56.0,25.4 L71.6,35.4 L87.2,45.0 L102.8,54.1 L118.5,62.9 L134.1,71.2 L149.7,79.2 L165.3,86.9 L180.9,94.2 L196.5,101.2 L212.1,107.8 L227.7,114.2 L243.4,120.4 L259.0,126.2 L274.6,131.8 L290.2,137.1 L305.8,142.2 L321.4,147.1 L337.0,151.8 L352.6,156.3 L368.3,160.5 L383.9,164.6 L399.5,168.5 L415.1,172.3 L430.7,175.9 L446.3,179.3 L461.9,182.5 L477.5,185.7 L493.2,188.7 L508.8,191.5 L524.4,194.2 L540.0,196.9"/>
+<path class="avg" d="M56.0,25.4 L71.6,25.4 L87.2,25.4 L102.8,25.4 L118.5,25.4 L134.1,25.4 L149.7,42.1 L165.3,82.2 L180.9,112.3 L196.5,134.8 L212.1,151.7 L227.7,164.4 L243.4,173.9 L259.0,181.0 L274.6,186.4 L290.2,190.4 L305.8,193.4 L321.4,195.6 L337.0,196.9 L352.6,196.9 L368.3,196.9 L383.9,196.9 L399.5,196.9 L415.1,196.9 L430.7,196.9 L446.3,196.9 L461.9,196.9 L477.5,196.9 L493.2,196.9 L508.8,196.9 L524.4,196.9 L540.0,196.9"/>
+<text class="lab" x="548" y="200.9">NTK：调大 base</text>
+<text class="lab" x="548" y="215.9">YaRN</text>
+<text class="lab" x="548" y="230.9">位置插值</text>
+</svg></figure>
+<p class="cap">训练长度 1024、拉长 4 倍时，三种方法对 32 对维度各自的转速乘上多少（1 = 不变）。按 YaRN 论文的默认参数：在训练长度里转超过 32 圈的不动，不到 1 圈的完全插值。</p>
+<p>这张图把三种方法的区别画得很清楚：位置插值一视同仁地放慢；调大 base 是一条平滑的曲线；YaRN 保护了快维度，只处理那些"在训练里没转完一圈"的慢维度，也就是 2.02 里找到的病根。</p>
+
+<h3 id="frontier">现在的大模型怎么做</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>模型</th><th>最终上下文</th><th>位置编码怎么处理</th></tr></thead><tbody><tr><td>Llama 3（2024）</td><td>128K</td><td>base 50 万，再用按频率分段的缩放（快的不动、慢的 ×8，中间过渡），和 YaRN 同一个思路</td></tr><tr><td>DeepSeek-V3（2024）</td><td>128K</td><td>YaRN，从 4K 拉长 40 倍</td></tr><tr><td>gpt-oss（2025）</td><td>128K</td><td>YaRN，从 4K 拉长 32 倍</td></tr><tr><td>DeepSeek-V4（2026）</td><td>1M</td><td>YaRN，从 64K 拉长 16 倍；RoPE 只加在 64 维上</td></tr><tr><td>Qwen3.5 / 3.8（2026）</td><td>256K</td><td>base 1000 万，只转四分之一的维度；全注意力层只占四分之一</td></tr><tr><td>Gemma 4（2026）</td><td>256K</td><td>全局层 base 100 万、只转四分之一；局部层窗口 1024</td></tr><tr><td>Mistral Large 4（2026）</td><td>1M</td><td>每 4 层 1 层不用位置编码；其余层的转速改成可学的（LeRoPE）</td></tr><tr><td>Kimi K3（2026）</td><td>1M</td><td>全注意力层完全不用位置编码，位置交给 KDA 层；拉长时不用改任何位置参数</td></tr></tbody></table></div>
+<p>表里的长度和 YaRN 倍数来自各模型的 config.json，其余来自技术报告。可以看到两种路线：</p>
+<ul class="plain">
+  <li><b>调 RoPE</b>：YaRN 仍然是最常见的做法，DeepSeek 从 V3 用到 V4。</li>
+  <li><b>绕开 RoPE</b>：全注意力层不加位置编码，位置信息交给局部窗口层或线性注意力层（它们本来就只看近处，或者靠递推自然知道先后）。Kimi K3、Mistral Large 4 的一部分层、Arcee Trinity 的全局层都是这样。拉长上下文时，这些层没有"没见过的角度"的问题。</li>
+</ul>
+<p><b>另一件要管的事：softmax 被摊薄。</b>序列越长，softmax 的分母里项越多，每个 token 分到的注意力越平，重要的 token 不够突出。YaRN 把打分乘一个系数；Mistral Large 4 用了 SSMax（Scalable-Softmax），让每个头学一个随长度增长的放大系数。</p>
+
+<h3 id="sched">分阶段拉长</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 210" role="img" aria-label="各家把上下文一步步拉长">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="110.0" y="36.0" text-anchor="end" style="font-size:14px">DeepSeek-V4</text>
+<rect class="k-li" x="120.0" y="14.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="155.0" y="34.0" text-anchor="middle" style="font-size:13px">4K</text>
+<line class="ln" x1="190.0" y1="29.0" x2="204.0" y2="29.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="206.0" y="14.0" width="110.0" height="30.0" rx="6"/>
+<text class="bt" x="261.0" y="34.0" text-anchor="middle" style="font-size:13px">16K</text>
+<line class="ln" x1="316.0" y1="29.0" x2="330.0" y2="29.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="332.0" y="14.0" width="150.0" height="30.0" rx="6"/>
+<text class="bt" x="407.0" y="34.0" text-anchor="middle" style="font-size:13px">64K</text>
+<line class="ln" x1="482.0" y1="29.0" x2="496.0" y2="29.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="498.0" y="14.0" width="190.0" height="30.0" rx="6"/>
+<text class="bt" x="593.0" y="34.0" text-anchor="middle" style="font-size:13px">1M</text>
+<text class="sm" x="120.0" y="62.0" text-anchor="start">从 4K 逐步加到 1M（报告未给每段的 token 数）</text>
+<text class="nt" x="110.0" y="100.0" text-anchor="end" style="font-size:14px">GLM-5</text>
+<rect class="k-li" x="120.0" y="78.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="155.0" y="98.0" text-anchor="middle" style="font-size:13px">32K</text>
+<line class="ln" x1="190.0" y1="93.0" x2="204.0" y2="93.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="206.0" y="78.0" width="110.0" height="30.0" rx="6"/>
+<text class="bt" x="261.0" y="98.0" text-anchor="middle" style="font-size:13px">128K</text>
+<line class="ln" x1="316.0" y1="93.0" x2="330.0" y2="93.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="332.0" y="78.0" width="150.0" height="30.0" rx="6"/>
+<text class="bt" x="407.0" y="98.0" text-anchor="middle" style="font-size:13px">200K</text>
+<text class="sm" x="120.0" y="126.0" text-anchor="start">中期训练：32K 训练 1 万亿 token，128K 5000 亿，200K 500 亿</text>
+<text class="nt" x="110.0" y="164.0" text-anchor="end" style="font-size:14px">Kimi K3</text>
+<rect class="k-li" x="120.0" y="142.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="155.0" y="162.0" text-anchor="middle" style="font-size:13px">8K</text>
+<line class="ln" x1="190.0" y1="157.0" x2="204.0" y2="157.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="206.0" y="142.0" width="110.0" height="30.0" rx="6"/>
+<text class="bt" x="261.0" y="162.0" text-anchor="middle" style="font-size:13px">64K</text>
+<line class="ln" x1="316.0" y1="157.0" x2="330.0" y2="157.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="332.0" y="142.0" width="150.0" height="30.0" rx="6"/>
+<text class="bt" x="407.0" y="162.0" text-anchor="middle" style="font-size:13px">256K</text>
+<line class="ln" x1="482.0" y1="157.0" x2="496.0" y2="157.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="498.0" y="142.0" width="190.0" height="30.0" rx="6"/>
+<text class="bt" x="593.0" y="162.0" text-anchor="middle" style="font-size:13px">1M</text>
+<text class="sm" x="120.0" y="190.0" text-anchor="start">预训练中 8K → 64K，降学习率阶段 256K → 1M</text>
+</svg></figure>
+<p class="cap">三家公开的上下文课程。越往后的阶段越短：长序列贵，只在最后用一小部分训练预算。</p>
+<p>大家都是逐步加长：DeepSeek-V4 从 4K 开始，依次加到 16K、64K、1M，而且直到 64K 才打开稀疏注意力，前 1 万亿 token 先用普通注意力热身；GLM-5 在中期训练里 32K 训练 1 万亿 token、128K 训练 5000 亿、200K 只训练 500 亿；Kimi K3 预训练中从 8K 加到 64K，降学习率阶段再从 256K 加到 1M。后面的阶段还会专门多放长文档和长的智能体操作记录。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>长上下文 = 短序列训练 + 最后少量长序列拉长 + 调整位置编码 + 便宜的注意力（2.08）。</b></li>
+  <li><b>调 RoPE 的核心</b>是处理那些在训练长度里没转完一圈的慢维度：调大 base、位置插值、YaRN 按频率分别处理。</li>
+  <li><b>2026 年的新路线</b>是让全注意力层干脆不用位置编码，把位置交给局部或线性层。</li>
+  <li>我们的模型上下文只有 1024，这一节没有实验。2.02 的外推实验就是这一节要解决的问题。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2306.15595">Chen 等，Extending Context Window of Large Language Models via Positional Interpolation，2023</a></li><li><a href="https://arxiv.org/abs/2309.00071">Peng 等，YaRN: Efficient Context Window Extension of Large Language Models，2023</a></li><li><a href="https://arxiv.org/abs/2501.19399">Nakanishi，Scalable-Softmax Is Superior for Attention（SSMax），2025</a></li><li><a href="https://arxiv.org/abs/2307.03172">Liu 等，Lost in the Middle: How Language Models Use Long Contexts，2023</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（4.2.2 节训练设置），2026</a></li><li><a href="https://arxiv.org/abs/2602.15763">GLM-5 Team，GLM-5 技术报告（中期训练），2026</a></li><li><a href="https://github.com/MoonshotAI/Kimi-K3/blob/main/k3_tech_report.pdf">Kimi Team，Kimi K3 技术报告（3.4 节 Long-Context Extension），2026</a></li><li><a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf">Mistral AI，Mistral Large 4 技术报告（LeRoPE 和 SSMax），2026</a></li></ul>
+
+<div class="nextsec"><a href="2.08.html">上一节：2.08 局部与线性注意力</a> · <a href="2.10.html">下一节：2.10 多 token 预测</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

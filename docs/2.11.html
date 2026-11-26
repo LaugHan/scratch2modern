@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.11 回顾 · scratch2modern</title>
+<meta name="description" content="2.11：第二章回顾。我们的模型一路改了什么；前沿大模型的一层由哪些部件构成；6 个 2026 年模型的对照。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="2.11 回顾 · scratch2modern">
+<meta property="og:description" content="2.11：第二章回顾。我们的模型一路改了什么；前沿大模型的一层由哪些部件构成；6 个 2026 年模型的对照。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="2.11"><ol class="subs" hidden><li><a href="#ours">我们一路改了什么</a></li><li><a href="#anatomy">前沿大模型的一层</a></li><li><a href="#compare">六个模型摆在一起</a></li><li><a href="#next">接下来</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第二章 · 模型结构</div>
+<h2>2.11 回顾</h2>
+<div class="summary"><div><span class="k">这一节</span>回顾第二章，把前沿大模型拆成部件，对回每一节</div><div><span class="k">结果</span>从 3.725 到 3.531，参数从 7720 万降到 4790 万；每一步都是主流写法</div></div>
+
+<p>第二章到这里结束。这一节做三件事：回顾我们的模型一路改了什么；把前沿大模型的一层拆开，每个部件对回本章的某一节；最后把 6 个 2026 年的模型摆在一起比。</p>
+
+<h3 id="ours">我们一路改了什么</h3>
+<figure style="margin:0" class="wide-fig"><svg class="chart" viewBox="0 0 760 300" role="img" aria-label="第二章每一节之后的 val loss">
+<line class="grid" x1="60" x2="740" y1="240.0" y2="240.0"/><text class="tick" x="52" y="244.0" text-anchor="end">3.5</text>
+<line class="grid" x1="60" x2="740" y1="196.0" y2="196.0"/><text class="tick" x="52" y="200.0" text-anchor="end">3.55</text>
+<line class="grid" x1="60" x2="740" y1="152.0" y2="152.0"/><text class="tick" x="52" y="156.0" text-anchor="end">3.6</text>
+<line class="grid" x1="60" x2="740" y1="108.0" y2="108.0"/><text class="tick" x="52" y="112.0" text-anchor="end">3.65</text>
+<line class="grid" x1="60" x2="740" y1="64.0" y2="64.0"/><text class="tick" x="52" y="68.0" text-anchor="end">3.7</text>
+<line class="grid" x1="60" x2="740" y1="20.0" y2="20.0"/><text class="tick" x="52" y="24.0" text-anchor="end">3.75</text>
+<path class="avg" d="M110.0,42.0 L226.0,108.0 L342.0,191.6 L458.0,225.0 L574.0,211.8 L690.0,212.7"/>
+<circle class="pt" cx="110.0" cy="42.0" r="5"/><text class="val" x="110.0" y="30.0" text-anchor="middle">3.725</text>
+<text class="tick" x="110.0" y="262" text-anchor="middle">2.01 基线</text>
+<circle class="pt" cx="226.0" cy="108.0" r="5"/><text class="val" x="226.0" y="96.0" text-anchor="middle">3.650</text>
+<text class="tick" x="226.0" y="262" text-anchor="middle">2.02 RoPE</text>
+<circle class="pt" cx="342.0" cy="191.6" r="5"/><text class="val" x="342.0" y="179.6" text-anchor="middle">3.555</text>
+<text class="tick" x="342.0" y="262" text-anchor="middle">2.03 Llama 的 norm</text>
+<circle class="pt" cx="458.0" cy="225.0" r="5"/><text class="val" x="458.0" y="213.0" text-anchor="middle">3.517</text>
+<text class="tick" x="458.0" y="262" text-anchor="middle">2.04 SwiGLU</text>
+<circle class="pt" cx="574.0" cy="211.8" r="5"/><text class="val" x="574.0" y="199.8" text-anchor="middle">3.532</text>
+<text class="tick" x="574.0" y="262" text-anchor="middle">2.05 GQA-2</text>
+<circle class="pt" cx="690.0" cy="212.7" r="5"/><text class="val" x="690.0" y="200.7" text-anchor="middle">3.531</text>
+<text class="tick" x="690.0" y="262" text-anchor="middle">2.06 共享 embedding</text>
+<text class="tick" x="12" y="130.0" text-anchor="middle" transform="rotate(-90 12 130.0)">val loss</text></svg></figure>
+<p class="cap">每一节选定的写法在同样设定下（8 层、宽 512、5.4 亿 token）的 val loss。2.05、2.06 没有降，是因为那两节换来的是更小的 KV cache 和少 35% 的参数。</p>
+<ul class="plain">
+  <li><b>2.01</b>：数据、上下文、模型一起放大，结构不动，3.725。第一章的训练配置（Muon + weight decay、WSD）照样能用，DeepSeek-V4 的预训练用的也是这一套。</li>
+  <li><b>2.02</b>：可学的位置向量换成 RoPE，3.650。</li>
+  <li><b>2.03</b>：换成 Llama 的 norm 写法（带 g 的 RMSNorm、输出层前有 norm），3.555。这是第二章最大的一步，主要来自输出层前那一个 norm。</li>
+  <li><b>2.04</b>：ReLU 换成 SwiGLU，3.517。</li>
+  <li><b>2.05</b>：K、V 从 8 组减到 2 组，3.532，loss 略高 0.015，换来四分之一的 KV cache 和 3 倍的生成吞吐。</li>
+  <li><b>2.06</b>：embedding 和输出层共用一个矩阵，3.531，参数少 35%。</li>
+  <li><b>2.07</b>：MoE，实验还在跑。</li>
+</ul>
+<p>合起来，从 3.725 到 3.531，降了 0.19，参数从 7720 万降到 4790 万。每一步选的都是主流大模型的写法。但也有不一致的地方：2.03 里 warmup 可有可无、post-norm 不发散，2.06 里 30 层的窄模型反而变差，都和大模型的经验不同，多半和我们的规模、以及 Muon 有关。</p>
+
+<h3 id="anatomy">前沿大模型的一层</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 940 640" role="img" aria-label="2026 年前沿大模型的一层里有什么">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="bx nm" x="180.0" y="590.0" width="240.0" height="34.0" rx="6"/>
+<text class="bt" x="300.0" y="612.0" text-anchor="middle" style="font-size:13px">embedding（词表 13 万～26 万）</text>
+<text class="sm" x="440.0" y="611.0" text-anchor="start">2.06</text>
+<line class="ln" x1="300.0" y1="590.0" x2="300.0" y2="560.0" marker-end="url(#ah1)"/>
+<rect class="grp" x="120.0" y="70.0" width="360.0" height="490.0" rx="6"/>
+<text class="sm" x="130.0" y="90.0" text-anchor="start">× 几十层</text>
+<rect class="k-nm" x="150.0" y="520.0" width="300.0" height="30.0" rx="6"/>
+<text class="bt" x="300.0" y="540.0" text-anchor="middle" style="font-size:12px">RMSNorm（带 g；常加在子层前后）</text>
+<text class="sm" x="460.0" y="540.0" text-anchor="start">2.03</text>
+<line class="ln" x1="300.0" y1="520.0" x2="300.0" y2="505.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="150.0" y="330.0" width="300.0" height="175.0" rx="6"/>
+<text class="bt" x="300.0" y="352.0" text-anchor="middle">注意力</text>
+<text class="sm" x="164.0" y="380.0" text-anchor="start">· K、V：GQA / MLA / K = V，少存</text>
+<text class="sm" x="460.0" y="380.0" text-anchor="start">2.05</text>
+<text class="sm" x="164.0" y="405.0" text-anchor="start">· q、k 各自 RMSNorm（QK-Norm）</text>
+<text class="sm" x="460.0" y="405.0" text-anchor="start">2.03</text>
+<text class="sm" x="164.0" y="430.0" text-anchor="start">· RoPE 只转一部分维度，或不用</text>
+<text class="sm" x="460.0" y="430.0" text-anchor="start">2.02 / 2.09</text>
+<text class="sm" x="164.0" y="455.0" text-anchor="start">· 全局 / 局部 / 稀疏 / 压缩 / 线性</text>
+<text class="sm" x="460.0" y="455.0" text-anchor="start">2.08</text>
+<text class="sm" x="164.0" y="480.0" text-anchor="start">· 输出再乘一个门（Qwen、Kimi）</text>
+<text class="sm" x="460.0" y="480.0" text-anchor="start">2.08</text>
+<line class="ln" x1="300.0" y1="330.0" x2="300.0" y2="300.0" marker-end="url(#ah1)"/>
+<circle class="pl" cx="300.0" cy="290.0" r="9"/><text class="plt" x="300.0" y="295.0" text-anchor="middle">+</text>
+<line class="ln" x1="300.0" y1="280.0" x2="300.0" y2="262.0" marker-end="url(#ah1)"/>
+<rect class="k-nm" x="150.0" y="232.0" width="300.0" height="30.0" rx="6"/>
+<text class="bt" x="300.0" y="252.0" text-anchor="middle" style="font-size:12px">RMSNorm</text>
+<line class="ln" x1="300.0" y1="232.0" x2="300.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="k-mo" x="150.0" y="104.0" width="300.0" height="110.0" rx="6"/>
+<text class="bt" x="300.0" y="126.0" text-anchor="middle">MoE</text>
+<text class="sm" x="164.0" y="152.0" text-anchor="start">· 几百个小专家，选 4～22 个；1～2 个共享</text>
+<text class="sm" x="460.0" y="152.0" text-anchor="start">2.07</text>
+<text class="sm" x="164.0" y="176.0" text-anchor="start">· 每个专家是 SwiGLU（常带上限）</text>
+<text class="sm" x="460.0" y="176.0" text-anchor="start">2.04</text>
+<text class="sm" x="164.0" y="200.0" text-anchor="start">· 偏置均衡、哈希路由、LatentMoE</text>
+<text class="sm" x="460.0" y="200.0" text-anchor="start">2.07</text>
+<line class="ln" x1="300.0" y1="104.0" x2="300.0" y2="84.0" marker-end="url(#ah1)"/>
+<circle class="pl" cx="300.0" cy="76.0" r="9"/><text class="plt" x="300.0" y="81.0" text-anchor="middle">+</text>
+<path class="ln rs" d="M300,575 H100 V290 H290" marker-end="url(#ah1)"/>
+<path class="ln rs" d="M300,272 H115 V76 H290" marker-end="url(#ah1)"/>
+<text class="sm" x="94.0" y="200.0" text-anchor="end" transform="rotate(-90 94.0 200.0)">残差（或 mHC、AttnRes）2.03</text>
+<line class="ln" x1="300.0" y1="66.0" x2="300.0" y2="44.0" marker-end="url(#ah1)"/>
+<rect class="bx" x="150.0" y="10.0" width="300.0" height="34.0" rx="6"/>
+<text class="bt" x="300.0" y="32.0" text-anchor="middle" style="font-size:12px">最后的 RMSNorm → 输出层（有的加上限）</text>
+<text class="sm" x="460.0" y="30.0" text-anchor="start">2.03</text>
+<rect class="k-li" x="620.0" y="10.0" width="300.0" height="70.0" rx="6"/>
+<text class="nt" x="770.0" y="34.0" text-anchor="middle" style="font-size:13px">MTP 模块：多猜 1～3 个 token</text>
+<text class="sm" x="770.0" y="58.0" text-anchor="middle">2.10，推理时做投机解码</text>
+<rect class="bx nm" x="620.0" y="110.0" width="300.0" height="150.0" rx="6"/>
+<text class="nt" x="770.0" y="134.0" text-anchor="middle" style="font-size:13px">旗舰模型的规模</text>
+<text class="sm" x="640.0" y="160.0" text-anchor="start">· 旗舰总参数几千亿～2.8 万亿</text>
+<text class="sm" x="640.0" y="184.0" text-anchor="start">· 每个 token 激活 100 亿～1000 亿</text>
+<text class="sm" x="640.0" y="208.0" text-anchor="start">· 训练约 30 万亿～45 万亿个 token</text>
+<text class="sm" x="640.0" y="232.0" text-anchor="start">· 上下文 20 万～100 万</text>
+<text class="sm" x="770.0" y="252.0" text-anchor="middle">2.01、2.09</text>
+</svg></figure>
+<p class="cap">把 2026 年前沿开源模型常见的部件放进一层里，右边的数字是讲它的那一节。不是每个模型都有全部部件。</p>
+<p>从 2019 年的 GPT-2 到 2026 年的前沿模型，骨架一直没变：embedding，然后几十层"注意力 + MLP"，每层带残差和 norm，最后一个输出层。变的是每个部件的写法，大致可以分成三类：</p>
+<ol class="plain">
+  <li><b>已经统一的</b>：pre-norm 加 RMSNorm、SwiGLU 门控、没有 bias、RoPE（或干脆不用位置编码）、GQA 或 MLA、MoE 加共享专家。这些在 2024 年左右就定型了，我们在 2.02 到 2.05 里都试过。</li>
+  <li><b>为了稳定</b>：QK-Norm、更多的 norm、给 SwiGLU 和输出 logit 加上限、mHC。模型越大、训练越久、精度越低，越需要它们。我们的小模型基本用不上。</li>
+  <li><b>为了便宜</b>：这是 2025、2026 年变化最快的方向。KV cache 从 MLA 压到 K = V、跨层共用、按序列压缩；注意力从全局变成局部、稀疏、线性的混搭；MoE 越来越稀疏；MTP 和投机解码加速生成。背后的驱动力是智能体：一次任务要读几十万 token、生成很多 token，推理成本成了第一位的约束。</li>
+</ol>
+
+<h3 id="compare">六个模型摆在一起</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>模型</th><th>总 / 激活参数</th><th>注意力</th><th>位置编码</th><th>稳定性</th><th>MLP</th><th>MTP</th><th>上下文</th></tr></thead><tbody><tr><td>DeepSeek-V4-Pro</td><td>1.6T / 49B</td><td>CSA + HCA 交替，K = V 的单组 KV，加 128 的局部窗口</td><td>只转 64 维，YaRN</td><td>q、KV 做 RMSNorm；mHC</td><td>384 选 6 + 1 共享；前 3 层哈希路由</td><td>1 个</td><td>1M</td></tr><tr><td>Qwen3.5-397B</td><td>397B / 17B</td><td>3 层 Gated DeltaNet : 1 层门控注意力（GQA 2 组）</td><td>只转 1/4，base 1000 万</td><td>零中心 QK-Norm</td><td>512 选 10 + 1 共享</td><td>1 层</td><td>256K</td></tr><tr><td>Kimi K3</td><td>2.8T / 104B</td><td>3 层 KDA : 1 层门控 MLA</td><td>全注意力层不用</td><td>Attention Residuals</td><td>896 选 16 + 2 共享，LatentMoE，SiTU-GLU</td><td>无</td><td>1M</td></tr><tr><td>GLM-5</td><td>744B / 40B</td><td>MLA + DSA 稀疏</td><td>base 100 万</td><td>—</td><td>256 选 8 + 1 共享；前 3 层稠密</td><td>1 个</td><td>200K</td></tr><tr><td>Nemotron 3.5 Super</td><td>120B / 12B</td><td>40 层 Mamba-2 + 8 层注意力（GQA 2 组）</td><td>—</td><td>—</td><td>512 选 22 + 1 共享，LatentMoE，ReLU²</td><td>1 个</td><td>1M</td></tr><tr><td>Gemma 4 31B</td><td>31B（稠密）</td><td>5 层局部（1024）: 1 层全局，全局层 K = V</td><td>全局层只转 1/4</td><td>QK-Norm，子层前后各一个 norm，输出上限 30</td><td>稠密 GeGLU；embedding 共享</td><td>—</td><td>256K</td></tr><tr><td><span style="color:var(--accent)">我们（2.06）</span></td><td>47.9M（稠密）</td><td>全注意力，GQA 2 组</td><td>RoPE，base 1 万</td><td>Llama 写法</td><td>稠密 SwiGLU；embedding 共享</td><td>—</td><td>1K</td></tr></tbody></table></div>
+<p>数字来自各模型的 config.json 和技术报告，见 2.02 到 2.10 各节。几点观察：</p>
+<ul class="plain">
+  <li><b>没有两个模型的注意力是一样的。</b>这是现在分歧最大的部件：DeepSeek 压缩加稀疏，Qwen 和 Kimi 线性 3:1，NVIDIA 以 Mamba 为主，Gemma 局部 5:1，GLM 稀疏。</li>
+  <li><b>MoE 的写法高度一致</b>：几百个小专家、1 到 2 个共享专家，区别只在数量和均衡方法。</li>
+  <li><b>不同的公司在押不同的方向</b>：DeepSeek 改残差（mHC）和注意力的存储方式；Kimi 改深度方向的信息流（AttnRes）和激活函数；Qwen 和 NVIDIA 押线性注意力；Google 保持相对保守的稠密结构。</li>
+</ul>
+
+<h3 id="next">接下来</h3>
+<p>第二章一再出现同一个词：<b>省</b>。省 KV cache、省计算、省显存、省通信。可是省下来的到底是什么，为什么读一遍 KV cache 会比算一遍还慢，为什么 MLA 要专门的 kernel 才快，为什么线性注意力要"分块"才能训练，为什么 MoE 的专家要分到很多张卡上？这些都要从 GPU 是怎么工作的讲起。第三章就讲这些。</p>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://sebastianraschka.com/llm-architecture-gallery/">Raschka，LLM Architecture Gallery（大量模型的结构图和对照）</a></li><li><a href="https://magazine.sebastianraschka.com/p/the-big-llm-architecture-comparison">Raschka，The Big LLM Architecture Comparison</a></li><li><a href="2.01.html">本章各节的资料列表：2.01 到 2.10</a></li></ul>
+
+<div class="nextsec"><a href="2.10.html">上一节：2.10 多 token 预测</a> · <a href="3.01.html">下一节：3.01 测量</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

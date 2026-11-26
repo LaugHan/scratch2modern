@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.01 测量：GPU 怎么工作 · scratch2modern</title>
+<meta name="description" content="3.01：GPU 是怎么工作的，怎么衡量程序在 GPU 上跑得好不好：SM、warp、存储层级、算术强度、屋顶线、MFU。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.01 测量：GPU 怎么工作 · scratch2modern">
+<meta property="og:description" content="3.01：GPU 是怎么工作的，怎么衡量程序在 GPU 上跑得好不好：SM、warp、存储层级、算术强度、屋顶线、MFU。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.01"><ol class="subs" hidden><li><a href="#look">GPU 长什么样</a></li><li><a href="#chip">芯片里面</a></li><li><a href="#thread">程序怎么跑上去</a></li><li><a href="#mem">存储层级</a></li><li><a href="#three">时间花在哪：三种瓶颈</a></li><li><a href="#mfu">怎么衡量整次训练：MFU</a></li><li><a href="#tools">怎么测</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.01 测量：GPU 怎么工作</h2>
+<div class="summary"><div><span class="k">这一节</span>把 GPU 拆开看：SM、warp、存储层级；三种瓶颈、屋顶线和 MFU</div><div><span class="k">要点</span>大多数运算被显存带宽卡住；我们 2.01 的训练 MFU 约 20%，前沿大规模训练 30%～40%</div></div>
+
+<p>第二章一再说"省"：省 KV cache、省计算、省显存。第三章要回答省下来的到底是什么。这一节先把一张 GPU 拆开看，再讲怎么衡量一段程序在 GPU 上跑得好不好。以后每一节都会用到这里的概念。这一章没有我们自己的实验，用到的数字都是我们这张卡（RTX 5880 Ada）的官方规格，或者前面实验里已经测过的。</p>
+
+<h3 id="look">GPU 长什么样</h3>
+<figure class="photo" style="max-width:760px"><img src="assets/ch3/ad102_vis.jpg" alt="一块 RTX 4090 的电路板（拆掉散热器），和我们的 RTX 5880 Ada 用的是同一款芯片 AD102。正中间" loading="lazy"></figure><p class="cap">一块 RTX 4090 的电路板（拆掉散热器），和我们的 RTX 5880 Ada 用的是同一款芯片 AD102。正中间是 GPU 芯片，围着它的一圈黑色方块是显存芯片，下边缘的金手指插在主板的 PCIe 插槽上，两侧大量的电容和电感负责供电。照片：Fritzchens Fritz，<a href="https://commons.wikimedia.org/wiki/File:Nvidia@5nm@AdaLovelace@AD102@GeForce_RTX_4090@S_TW_2324A1_U2F028.MOW_AD102-301-A1_DSCx3@VIS.jpg">Wikimedia Commons</a>，CC0 公共领域。</p>
+<p>一块显卡上最重要的是两样东西：中间那颗 <b>GPU 芯片</b>，负责计算；围着它的 <b>显存</b>，存放模型参数、中间结果和 KV cache。它们之间用板子上的走线连起来，我们这张卡的显存是 48 GB 的 GDDR6，芯片和显存之间每秒能搬 960 GB 数据。数据中心用的 H100、B200 不一样，它们用 HBM 显存，把好几层 DRAM 叠起来，紧挨着 GPU 封装在同一块硅中介层上：</p>
+<figure class="photo" style="max-width:700px"><img src="assets/ch3/gp100_hbm.jpg" alt="NVIDIA P100 的 HBM 显存侧面：下面一层逻辑芯片，上面叠着几层 DRAM，每层只有约 50 微米厚，整叠放" loading="lazy"></figure><p class="cap">NVIDIA P100 的 HBM 显存侧面：下面一层逻辑芯片，上面叠着几层 DRAM，每层只有约 50 微米厚，整叠放在硅中介层上，紧挨着右下方的 GPU 芯片。照片：Fritzchens Fritz，<a href="https://commons.wikimedia.org/wiki/File:Nvidia@16nm@Pascal@GP100@Tesla_P100@T_Taiwan_1912A1_PN9G70.S6W_GP100-897-A1_DSCx11_HBM-Stack_notes.jpg">Wikimedia Commons</a>，CC0 公共领域。</p>
+<p>贴得近、线多，所以快：H100 的 HBM3 每秒能搬 3.35 TB，是我们这张卡的 3.5 倍。显存带宽是贯穿整个第三章的主角。</p>
+
+<h3 id="chip">芯片里面</h3>
+<figure class="photo" style="max-width:420px"><img src="assets/ch3/ad102_die.jpg" alt="用红外线穿过芯片背面拍到的 AD102 内部。能看到大量重复排列的相同结构：GPU 就是把同一个计算单元复制上百份。" loading="lazy"></figure><p class="cap">用红外线穿过芯片背面拍到的 AD102 内部。能看到大量重复排列的相同结构：GPU 就是把同一个计算单元复制上百份。照片：Fritzchens Fritz，<a href="https://commons.wikimedia.org/wiki/File:Nvidia@5nm@AdaLovelace@AD102@GeForce_RTX_4090@S_TW_2324A1_U2F028.MOW_AD102-301-A1_DSCx6@IR.jpg">Wikimedia Commons</a>，CC0 公共领域。</p>
+<p>GPU 的思路和 CPU 正好相反。CPU 有几个到几十个很强的核，每个核都有复杂的逻辑去猜下一步做什么、把一条指令尽快做完；GPU 把芯片面积几乎全花在大量简单的计算单元上，靠"同时做很多份一样的事"取胜。AD102 的组织方式是这样的：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 430" role="img" aria-label="一颗完整的 AD102：12 个 GPC，每个 12 个 SM">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="grp" x="10.0" y="10.0" width="880.0" height="410.0" rx="6"/>
+<rect class="bx nm" x="30.0" y="30.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="95.0" y="46.0" text-anchor="middle">GPC 1</text>
+<rect class="k-ff" x="38.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="51.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="68.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="81.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="98.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="111.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="128.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="141.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="38.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="51.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="68.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="81.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="98.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="111.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="128.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="141.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="38.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="51.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="68.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="81.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="98.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="111.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="128.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="141.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="172.0" y="30.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="237.0" y="46.0" text-anchor="middle">GPC 2</text>
+<rect class="k-ff" x="180.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="193.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="210.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="223.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="240.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="253.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="270.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="283.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="180.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="193.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="210.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="223.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="240.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="253.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="270.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="283.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="180.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="193.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="210.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="223.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="240.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="253.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="270.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="283.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="314.0" y="30.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="379.0" y="46.0" text-anchor="middle">GPC 3</text>
+<rect class="k-ff" x="322.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="335.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="352.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="365.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="382.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="412.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="425.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="322.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="335.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="352.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="365.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="382.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="412.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="425.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="322.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="335.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="352.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="365.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="382.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="412.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="425.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="456.0" y="30.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="521.0" y="46.0" text-anchor="middle">GPC 4</text>
+<rect class="k-ff" x="464.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="477.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="494.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="507.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="524.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="537.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="554.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="567.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="464.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="477.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="494.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="507.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="524.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="537.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="554.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="567.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="464.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="477.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="494.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="507.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="524.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="537.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="554.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="567.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="598.0" y="30.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="663.0" y="46.0" text-anchor="middle">GPC 5</text>
+<rect class="k-ff" x="606.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="619.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="636.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="649.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="666.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="679.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="696.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="709.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="606.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="619.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="636.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="649.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="666.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="679.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="696.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="709.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="606.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="619.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="636.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="649.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="666.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="679.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="696.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="709.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="740.0" y="30.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="805.0" y="46.0" text-anchor="middle">GPC 6</text>
+<rect class="k-ff" x="748.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="761.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="778.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="791.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="808.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="821.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="838.0" y="56.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="851.0" y="75.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="748.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="761.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="778.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="791.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="808.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="821.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="838.0" y="90.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="851.0" y="109.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="748.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="761.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="778.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="791.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="808.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="821.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="838.0" y="124.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="851.0" y="143.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="30.0" y="240.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="95.0" y="256.0" text-anchor="middle">GPC 7</text>
+<rect class="k-ff" x="38.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="51.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="68.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="81.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="98.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="111.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="128.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="141.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="38.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="51.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="68.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="81.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="98.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="111.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="128.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="141.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="38.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="51.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="68.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="81.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="98.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="111.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="128.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="141.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="172.0" y="240.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="237.0" y="256.0" text-anchor="middle">GPC 8</text>
+<rect class="k-ff" x="180.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="193.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="210.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="223.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="240.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="253.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="270.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="283.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="180.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="193.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="210.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="223.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="240.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="253.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="270.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="283.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="180.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="193.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="210.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="223.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="240.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="253.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="270.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="283.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="314.0" y="240.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="379.0" y="256.0" text-anchor="middle">GPC 9</text>
+<rect class="k-ff" x="322.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="335.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="352.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="365.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="382.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="412.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="425.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="322.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="335.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="352.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="365.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="382.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="412.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="425.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="322.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="335.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="352.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="365.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="382.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="412.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="425.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="456.0" y="240.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="521.0" y="256.0" text-anchor="middle">GPC 10</text>
+<rect class="k-ff" x="464.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="477.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="494.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="507.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="524.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="537.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="554.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="567.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="464.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="477.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="494.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="507.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="524.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="537.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="554.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="567.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="464.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="477.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="494.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="507.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="524.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="537.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="554.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="567.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="598.0" y="240.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="663.0" y="256.0" text-anchor="middle">GPC 11</text>
+<rect class="k-ff" x="606.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="619.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="636.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="649.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="666.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="679.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="696.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="709.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="606.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="619.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="636.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="649.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="666.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="679.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="696.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="709.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="606.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="619.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="636.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="649.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="666.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="679.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="696.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="709.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="bx nm" x="740.0" y="240.0" width="130.0" height="136.0" rx="6"/>
+<text class="sm" x="805.0" y="256.0" text-anchor="middle">GPC 12</text>
+<rect class="k-ff" x="748.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="761.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="778.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="791.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="808.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="821.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="838.0" y="266.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="851.0" y="285.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="748.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="761.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="778.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="791.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="808.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="821.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="838.0" y="300.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="851.0" y="319.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="748.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="761.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="778.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="791.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="808.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="821.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-ff" x="838.0" y="334.0" width="26.0" height="28.0" rx="6"/>
+<text class="bt" x="851.0" y="353.0" text-anchor="middle" style="font-size:9px">SM</text>
+<rect class="k-mem" x="30.0" y="174.0" width="840.0" height="46.0" rx="6"/>
+<text class="bt" x="450.0" y="202.0" text-anchor="middle" style="font-size:14px">L2 缓存 96 MB（所有 SM 共用）</text>
+<rect class="k-li" x="30.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="100.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="170.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="240.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="310.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="380.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="450.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="520.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="590.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="660.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="730.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<rect class="k-li" x="800.0" y="384.0" width="62.0" height="14.0" rx="2"/>
+<text class="sm" x="450.0" y="414.0" text-anchor="middle">12 个 32 位显存控制器（合起来 384 位），连到板子上的 GDDR6 显存</text>
+</svg></figure>
+<p class="cap">按 NVIDIA 的 Ada 架构白皮书画的示意，不是实际的版图位置。完整的 AD102 有 12 个 GPC、144 个 SM；RTX 5880 Ada 打开了其中 110 个 SM。</p>
+<p>最重要的单位是 <b>SM</b>（Streaming Multiprocessor，流式多处理器）。一张卡有多少算力，基本就看有多少个 SM、每个 SM 每个时钟能算多少。一个 SM 里面是这样的：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 470" role="img" aria-label="Ada 的一个 SM（流式多处理器）">
+<defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="grp" x="10.0" y="10.0" width="880.0" height="450.0" rx="6"/>
+<text class="ttl" x="450.0" y="32.0" text-anchor="middle">一个 SM（RTX 5880 Ada 有 110 个）</text>
+<rect class="bx nm" x="24.0" y="46.0" width="204.0" height="300.0" rx="6"/>
+<text class="nt" x="126.0" y="66.0" text-anchor="middle" style="font-size:13px">分区 1</text>
+<rect class="k-mem" x="34.0" y="76.0" width="184.0" height="26.0" rx="6"/>
+<text class="bt" x="126.0" y="94.0" text-anchor="middle" style="font-size:12px">warp 调度器 + 分发</text>
+<rect class="k-at" x="34.0" y="108.0" width="184.0" height="30.0" rx="6"/>
+<text class="bt" x="126.0" y="128.0" text-anchor="middle" style="font-size:12px">寄存器 64 KB</text>
+<rect class="k-ff" x="34.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="57.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="80.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="103.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="126.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="149.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="172.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="195.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="34.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="57.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="80.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="103.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="126.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="149.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="172.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="195.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="34.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="57.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="80.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="103.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="126.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="149.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="172.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="195.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="34.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="57.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="80.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="103.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="126.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="149.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="172.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="195.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<text class="sm" x="126.0" y="232.0" text-anchor="middle">16 个 FP32 + 16 个 FP32/INT32</text>
+<rect class="k-mo" x="34.0" y="242.0" width="184.0" height="46.0" rx="6"/>
+<text class="bt" x="126.0" y="262.0" text-anchor="middle" style="font-size:14px">Tensor Core</text>
+<text class="bs" x="126.0" y="278.0" text-anchor="middle">矩阵乘法专用</text>
+<rect class="bx" x="34.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="78.0" y="321.0" text-anchor="middle" style="font-size:11px">4 个读写单元</text>
+<rect class="bx" x="130.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="174.0" y="321.0" text-anchor="middle" style="font-size:11px">特殊函数</text>
+<rect class="bx nm" x="240.0" y="46.0" width="204.0" height="300.0" rx="6"/>
+<text class="nt" x="342.0" y="66.0" text-anchor="middle" style="font-size:13px">分区 2</text>
+<rect class="k-mem" x="250.0" y="76.0" width="184.0" height="26.0" rx="6"/>
+<text class="bt" x="342.0" y="94.0" text-anchor="middle" style="font-size:12px">warp 调度器 + 分发</text>
+<rect class="k-at" x="250.0" y="108.0" width="184.0" height="30.0" rx="6"/>
+<text class="bt" x="342.0" y="128.0" text-anchor="middle" style="font-size:12px">寄存器 64 KB</text>
+<rect class="k-ff" x="250.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="273.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="296.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="319.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="342.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="365.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="388.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="411.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="250.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="273.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="296.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="319.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="342.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="365.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="388.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="411.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="250.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="273.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="296.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="319.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="342.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="365.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="388.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="411.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="250.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="273.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="296.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="319.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="342.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="365.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="388.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="411.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<text class="sm" x="342.0" y="232.0" text-anchor="middle">16 个 FP32 + 16 个 FP32/INT32</text>
+<rect class="k-mo" x="250.0" y="242.0" width="184.0" height="46.0" rx="6"/>
+<text class="bt" x="342.0" y="262.0" text-anchor="middle" style="font-size:14px">Tensor Core</text>
+<text class="bs" x="342.0" y="278.0" text-anchor="middle">矩阵乘法专用</text>
+<rect class="bx" x="250.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="294.0" y="321.0" text-anchor="middle" style="font-size:11px">4 个读写单元</text>
+<rect class="bx" x="346.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="390.0" y="321.0" text-anchor="middle" style="font-size:11px">特殊函数</text>
+<rect class="bx nm" x="456.0" y="46.0" width="204.0" height="300.0" rx="6"/>
+<text class="nt" x="558.0" y="66.0" text-anchor="middle" style="font-size:13px">分区 3</text>
+<rect class="k-mem" x="466.0" y="76.0" width="184.0" height="26.0" rx="6"/>
+<text class="bt" x="558.0" y="94.0" text-anchor="middle" style="font-size:12px">warp 调度器 + 分发</text>
+<rect class="k-at" x="466.0" y="108.0" width="184.0" height="30.0" rx="6"/>
+<text class="bt" x="558.0" y="128.0" text-anchor="middle" style="font-size:12px">寄存器 64 KB</text>
+<rect class="k-ff" x="466.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="489.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="512.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="535.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="558.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="581.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="604.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="627.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="466.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="489.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="512.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="535.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="558.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="581.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="604.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="627.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="466.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="489.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="512.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="535.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="558.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="581.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="604.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="627.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="466.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="489.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="512.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="535.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="558.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="581.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="604.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="627.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<text class="sm" x="558.0" y="232.0" text-anchor="middle">16 个 FP32 + 16 个 FP32/INT32</text>
+<rect class="k-mo" x="466.0" y="242.0" width="184.0" height="46.0" rx="6"/>
+<text class="bt" x="558.0" y="262.0" text-anchor="middle" style="font-size:14px">Tensor Core</text>
+<text class="bs" x="558.0" y="278.0" text-anchor="middle">矩阵乘法专用</text>
+<rect class="bx" x="466.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="510.0" y="321.0" text-anchor="middle" style="font-size:11px">4 个读写单元</text>
+<rect class="bx" x="562.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="606.0" y="321.0" text-anchor="middle" style="font-size:11px">特殊函数</text>
+<rect class="bx nm" x="672.0" y="46.0" width="204.0" height="300.0" rx="6"/>
+<text class="nt" x="774.0" y="66.0" text-anchor="middle" style="font-size:13px">分区 4</text>
+<rect class="k-mem" x="682.0" y="76.0" width="184.0" height="26.0" rx="6"/>
+<text class="bt" x="774.0" y="94.0" text-anchor="middle" style="font-size:12px">warp 调度器 + 分发</text>
+<rect class="k-at" x="682.0" y="108.0" width="184.0" height="30.0" rx="6"/>
+<text class="bt" x="774.0" y="128.0" text-anchor="middle" style="font-size:12px">寄存器 64 KB</text>
+<rect class="k-ff" x="682.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="705.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="728.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="751.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="774.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="797.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="820.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="843.0" y="146.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="682.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="705.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="728.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="751.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="774.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="797.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="820.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-ff" x="843.0" y="164.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="682.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="705.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="728.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="751.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="774.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="797.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="820.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="843.0" y="182.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="682.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="705.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="728.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="751.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="774.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="797.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="820.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<rect class="k-li" x="843.0" y="200.0" width="20.0" height="15.0" rx="2"/>
+<text class="sm" x="774.0" y="232.0" text-anchor="middle">16 个 FP32 + 16 个 FP32/INT32</text>
+<rect class="k-mo" x="682.0" y="242.0" width="184.0" height="46.0" rx="6"/>
+<text class="bt" x="774.0" y="262.0" text-anchor="middle" style="font-size:14px">Tensor Core</text>
+<text class="bs" x="774.0" y="278.0" text-anchor="middle">矩阵乘法专用</text>
+<rect class="bx" x="682.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="726.0" y="321.0" text-anchor="middle" style="font-size:11px">4 个读写单元</text>
+<rect class="bx" x="778.0" y="296.0" width="88.0" height="40.0" rx="6"/>
+<text class="bt" x="822.0" y="321.0" text-anchor="middle" style="font-size:11px">特殊函数</text>
+<rect class="k-at" x="24.0" y="356.0" width="852.0" height="40.0" rx="6"/>
+<text class="bt" x="450.0" y="381.0" text-anchor="middle" style="font-size:14px">L1 缓存 / 共享内存：128 KB（4 个分区共用）</text>
+<rect class="bx nm" x="24.0" y="404.0" width="852.0" height="40.0" rx="6"/>
+<text class="bt" x="450.0" y="429.0" text-anchor="middle" style="font-size:13px">纹理单元 ×4、光线追踪核心 ×1（图形用，训练用不到）</text>
+</svg></figure>
+<p class="cap">按 Ada 白皮书画的一个 SM。每个分区有自己的 warp 调度器、64 KB 寄存器、32 个 CUDA 核（绿色只做 FP32，蓝色做 FP32 或整数）、1 个 Tensor Core；4 个分区共用 128 KB 的 L1 缓存 / 共享内存。</p>
+<ul class="plain">
+  <li><b>CUDA 核</b>：做普通的加减乘除，一个时钟做一次乘加。一个 SM 128 个，全卡 14080 个，单精度（FP32）合计每秒 69.3 万亿次运算。</li>
+  <li><b>Tensor Core</b>：专门做小块的矩阵乘法，一条指令就完成一个小矩阵乘一个小矩阵。它是 GPU 能训练大模型的关键：我们这张卡 bf16 的矩阵乘能到每秒约 277 万亿次，是 CUDA 核的 4 倍；fp8 再翻一倍，约 554 万亿次。<b>只有矩阵乘法能用上 Tensor Core</b>，softmax、norm、激活函数这些都只能用 CUDA 核。</li>
+  <li><b>寄存器和共享内存</b>：离计算最近的存储，下面细讲。</li>
+</ul>
+
+<h3 id="thread">程序怎么跑上去</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 250" role="img" aria-label="kernel、线程块、warp 和硬件的对应">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="150.0" y="20.0" text-anchor="middle">软件</text>
+<text class="ttl" x="650.0" y="20.0" text-anchor="middle">硬件</text>
+<rect class="bx" x="30.0" y="36.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="150.0" y="61.0" text-anchor="middle" style="font-size:13px">一个 kernel = 一个网格</text>
+<rect class="k-ff" x="30.0" y="92.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="150.0" y="117.0" text-anchor="middle" style="font-size:13px">很多个线程块（block）</text>
+<rect class="k-li" x="30.0" y="148.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="150.0" y="173.0" text-anchor="middle" style="font-size:13px">每块切成若干 warp（32 个线程）</text>
+<rect class="k-at" x="30.0" y="204.0" width="240.0" height="34.0" rx="6"/>
+<text class="bt" x="150.0" y="226.0" text-anchor="middle" style="font-size:13px">一个线程</text>
+<rect class="bx" x="530.0" y="36.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="650.0" y="61.0" text-anchor="middle" style="font-size:13px">整张 GPU</text>
+<rect class="k-ff" x="530.0" y="92.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="650.0" y="117.0" text-anchor="middle" style="font-size:13px">一个 SM（同时可放多个块）</text>
+<rect class="k-li" x="530.0" y="148.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="650.0" y="173.0" text-anchor="middle" style="font-size:13px">warp 调度器：每拍发一条指令</text>
+<rect class="k-at" x="530.0" y="204.0" width="240.0" height="34.0" rx="6"/>
+<text class="bt" x="650.0" y="226.0" text-anchor="middle" style="font-size:13px">一个 CUDA 核的一条通道</text>
+<line class="ln" x1="270.0" y1="56.0" x2="530.0" y2="56.0" marker-end="url(#ah2)"/>
+<line class="ln" x1="270.0" y1="112.0" x2="530.0" y2="112.0" marker-end="url(#ah2)"/>
+<line class="ln" x1="270.0" y1="168.0" x2="530.0" y2="168.0" marker-end="url(#ah2)"/>
+<line class="ln" x1="270.0" y1="221.0" x2="530.0" y2="221.0" marker-end="url(#ah2)"/>
+<text class="sm" x="400.0" y="104.0" text-anchor="middle">一个块整块放在一个 SM 上</text>
+<text class="sm" x="400.0" y="160.0" text-anchor="middle">32 个线程同步执行同一条指令</text>
+</svg></figure>
+<p class="cap">左边是写程序时的概念，右边是它们在硬件上的位置。</p>
+<p>在 GPU 上跑的一个函数叫 <b>kernel</b>（1.09 讲过，每次矩阵乘、每次加法都是一个 kernel）。写 kernel 时，程序员描述的是"一个线程做什么"，然后一次启动成千上万个线程：</p>
+<ul class="plain">
+  <li>线程按<b>块</b>（block）分组。一个块整块分到一个 SM 上运行，块里的线程可以通过共享内存交换数据，块和块之间不能。</li>
+  <li>块里的线程每 32 个一组，叫一个 <b>warp</b>。一个 warp 的 32 个线程<b>同时执行同一条指令</b>，只是各自处理不同的数据。如果 warp 里有的线程走 if、有的走 else，两边要轮流执行，速度减半。</li>
+  <li>一个 SM 上同时驻留很多个 warp（我们这张卡最多 48 个，1536 个线程）。<b>某个 warp 在等显存的数据时，调度器立刻换另一个 warp 来算</b>。GPU 不像 CPU 那样靠大缓存去减少等待，而是靠"人多"把等待藏起来。</li>
+</ul>
+
+<h3 id="mem">存储层级</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 330" role="img" aria-label="存储层级">
+<defs><marker id="ah4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="k-at" x="220.0" y="12.0" width="220.0" height="46.0" rx="6"/>
+<text class="bt" x="330.0" y="33.0" text-anchor="middle" style="font-size:14px">寄存器</text>
+<text class="sm" x="330.0" y="50.0" text-anchor="middle">每个 SM 256 KB，全卡约 28 MB</text>
+<text class="sm" x="454.0" y="40.0" text-anchor="start">每个线程自己的变量，一个时钟周期内就能用</text>
+<rect class="k-at" x="180.0" y="74.0" width="300.0" height="46.0" rx="6"/>
+<text class="bt" x="330.0" y="95.0" text-anchor="middle" style="font-size:14px">共享内存 / L1</text>
+<text class="sm" x="330.0" y="112.0" text-anchor="middle">每个 SM 128 KB，全卡约 14 MB</text>
+<text class="sm" x="494.0" y="102.0" text-anchor="start">同一个线程块里的线程共用，程序员可以手动管理</text>
+<rect class="k-mem" x="130.0" y="136.0" width="400.0" height="46.0" rx="6"/>
+<text class="bt" x="330.0" y="157.0" text-anchor="middle" style="font-size:14px">L2 缓存</text>
+<text class="sm" x="330.0" y="174.0" text-anchor="middle">全卡 96 MB</text>
+<text class="sm" x="544.0" y="164.0" text-anchor="start">所有 SM 共用，自动缓存</text>
+<rect class="k-li" x="70.0" y="198.0" width="520.0" height="46.0" rx="6"/>
+<text class="bt" x="330.0" y="219.0" text-anchor="middle" style="font-size:14px">显存（GDDR6）</text>
+<text class="sm" x="330.0" y="236.0" text-anchor="middle">48 GB，960 GB/s</text>
+<text class="sm" x="604.0" y="226.0" text-anchor="start">模型参数、激活、KV cache 都在这里</text>
+<rect class="bx nm" x="10.0" y="260.0" width="640.0" height="46.0" rx="6"/>
+<text class="bt" x="330.0" y="281.0" text-anchor="middle" style="font-size:14px">CPU 内存（经 PCIe 4.0）</text>
+<text class="sm" x="330.0" y="298.0" text-anchor="middle">几百 GB，约 32 GB/s（我们实测 21 GB/s）</text>
+<text class="sm" x="664.0" y="288.0" text-anchor="start">我们的卡之间传数据也走这里</text>
+<text class="sm" x="20.0" y="30.0" text-anchor="start">小、快</text>
+<text class="sm" x="20.0" y="300.0" text-anchor="start">大、慢</text>
+<line class="ln" x1="36.0" y1="44.0" x2="36.0" y2="280.0" marker-end="url(#ah4)"/>
+</svg></figure>
+<p class="cap">RTX 5880 Ada 的存储层级。寄存器和共享内存的数字来自 PyTorch 读出的设备属性，L2 和显存来自官方数据表，PCIe 带宽是我们在这台机器上实测的。</p>
+<p>越靠近计算单元的存储越快、越小。显存有 48 GB，但每秒只能搬 960 GB；寄存器和共享内存的带宽要高一个数量级以上，可全卡加起来只有几十 MB。<b>写好一个 kernel，本质上就是让数据尽量待在上面几层，少往返显存</b>。3.03 的融合、3.04 的分块矩阵乘、3.05 的 FlashAttention，全是这一个思路。</p>
+
+<h3 id="three">时间花在哪：三种瓶颈</h3>
+<p>Horace He 把 GPU 上的时间分成三块，这是整个第三章最有用的一个框架：</p>
+<ol class="plain">
+  <li><b>算</b>：Tensor Core 和 CUDA 核在做运算的时间。</li>
+  <li><b>搬</b>：数据在显存和芯片之间来回搬的时间。</li>
+  <li><b>额外开销</b>：Python 解释、启动 kernel、CPU 和 GPU 互相等待的时间。1.09 的工程加速主要就是在砍这一块：模型太小时，一步训练 3.56 ms 要启动 269 个 kernel，很多时间花在 CPU 一个个发起它们上，GPU 在空等。</li>
+</ol>
+<p>一段计算是被"算"卡住还是被"搬"卡住，看它的<b>算术强度</b>：每从显存读写 1 个字节，做多少次运算。</p>
+<ul class="plain">
+  <li><b>逐元素加法</b> c = a + b（bf16）：读 2 个数、写 1 个数共 6 字节，只做 1 次加法，强度约 0.17。</li>
+  <li><b>RMSNorm、softmax、激活函数</b>：每个数读一次写一次，做几次运算，强度在 1 左右。</li>
+  <li><b>n × n 的矩阵乘</b>：读写 3n² 个数（6n² 字节），做 2n³ 次运算，强度是 n/3。n = 512 时约 171，n = 4096 时约 1365。矩阵越大，强度越高。</li>
+  <li><b>生成时的注意力</b>：每生成一个 token，要把 KV cache 整个读一遍，每读一个数只和几个 query 头做一两次乘加。强度只有个位数，这就是 2.05 里"读 KV cache 比算还慢"的原因；MLA 吸收后很多头共用一份 c，强度跟着头数涨，所以头越多越划算。</li>
+</ul>
+<p>把芯片的峰值算力除以显存带宽，就得到一个分界线：我们这张卡是 277 万亿 / 9600 亿 ≈ 289 次运算每字节。强度低于它的，再怎么优化也只能跑到"带宽 × 强度"那么快；高于它的，才有可能吃满 Tensor Core。画出来就是<b>屋顶线</b>：</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 700 360" role="img" aria-label="屋顶线模型">
+<line class="grid" x1="64" x2="680" y1="310.0" y2="310.0"/><text class="tick" x="58" y="314.0" text-anchor="end">0.1</text>
+<line class="grid" x1="64" x2="680" y1="241.6" y2="241.6"/><text class="tick" x="58" y="245.6" text-anchor="end">1</text>
+<line class="grid" x1="64" x2="680" y1="173.3" y2="173.3"/><text class="tick" x="58" y="177.3" text-anchor="end">10</text>
+<line class="grid" x1="64" x2="680" y1="104.9" y2="104.9"/><text class="tick" x="58" y="108.9" text-anchor="end">100</text>
+<line class="grid" x1="64" x2="680" y1="36.6" y2="36.6"/><text class="tick" x="58" y="40.6" text-anchor="end">1000</text>
+<text class="tick" x="64.0" y="328" text-anchor="middle">0.1</text>
+<text class="tick" x="187.2" y="328" text-anchor="middle">1</text>
+<text class="tick" x="310.4" y="328" text-anchor="middle">10</text>
+<text class="tick" x="433.6" y="328" text-anchor="middle">100</text>
+<text class="tick" x="556.8" y="328" text-anchor="middle">1000</text>
+<text class="tick" x="680.0" y="328" text-anchor="middle">1 万</text>
+<path class="avg" d="M64.0,310.0 L490.3,74.7 L680.0,74.7"/>
+<text class="lab" x="676.0" y="66.7" text-anchor="end">RTX 5880 Ada：277 TFLOPS，拐点 289</text>
+<path class="l2" d="M64.0,274.1 L491.5,36.9 L680.0,36.9"/>
+<text class="lab" x="676.0" y="28.9" text-anchor="end">H100 SXM：989 TFLOPS，拐点 295</text>
+<line class="ref" x1="91.4" x2="91.4" y1="16" y2="310" style="opacity:.5"/>
+<text class="plab" x="95.4" y="302.0">逐元素加法 0.17</text>
+<line class="ref" x1="187.2" x2="187.2" y1="16" y2="310" style="opacity:.5"/>
+<text class="plab" x="191.2" y="284.0">RMSNorm ≈ 1</text>
+<line class="ref" x1="261.4" x2="261.4" y1="16" y2="310" style="opacity:.5"/>
+<text class="plab" x="265.4" y="266.0">生成时读 KV ≈ 1～8</text>
+<line class="ref" x1="462.3" x2="462.3" y1="16" y2="310" style="opacity:.5"/>
+<text class="plab" x="466.3" y="302.0">矩阵乘 512 ≈ 171</text>
+<line class="ref" x1="573.4" x2="573.4" y1="16" y2="310" style="opacity:.5"/>
+<text class="plab" x="577.4" y="284.0">矩阵乘 4096 ≈ 1365</text>
+<text class="tick" x="372" y="352" text-anchor="middle">算术强度：每从显存读写 1 个字节，做多少次运算（对数坐标）</text>
+<text class="tick" x="12" y="163" text-anchor="middle" transform="rotate(-90 12 163)">能达到的 TFLOPS（bf16，对数）</text>
+</svg></figure>
+<p class="cap">屋顶线模型。斜线部分受带宽限制，平的部分受算力限制，拐点是两者相等的强度。竖线是几种常见计算的算术强度（按 bf16 估算）。</p>
+<p>两点值得注意：H100 的算力和带宽都比我们这张卡大 3.5 倍左右，所以拐点几乎一样，都在 300 附近；而大模型里除了大矩阵乘，几乎所有运算的强度都远低于 300。<b>大部分 kernel 是被显存带宽卡住的</b>，这就是为什么"少读写一次显存"比"少算一次"值钱得多。</p>
+
+<h3 id="mfu">怎么衡量整次训练：MFU</h3>
+<p>整次训练用一个数来衡量：<b>MFU</b>（Model FLOPs Utilization），模型理论上需要的运算量，除以这段时间里硬件的峰值算力。训练一个 token 的运算量约是参数量的 6 倍（前向 2 倍，反向 4 倍），再加上注意力打分的部分。</p>
+<p>拿 2.01 的基线估一下：每个 token 前向约 1.1 亿次运算（Transformer 内部和输出层的矩阵乘约 1.02 亿，注意力打分约 840 万），训练乘 3，约 3.3 亿次；2.01 测到每秒训练 17.3 万个 token，合计每秒约 57 万亿次，是 277 万亿峰值的 <b>20% 左右</b>。剩下的 80% 去了哪？小矩阵吃不满 Tensor Core、softmax 和交叉熵在等显存、注意力和 norm 这些强度低的运算。</p>
+<p>前沿模型的训练是什么水平？Mistral Large 4 在 3840 张 GB200 上预训练了 45 天，报告的 MFU 是 <b>36%</b>，"有效训练时间"（扣掉故障、重启、等待）占 94.1%。DeepSeek-V3 在 2048 张 H800 上训练，预训练用了 266.4 万 GPU 小时。大规模训练能做到 30% 到 40% 的 MFU，已经是很好的水平。</p>
+
+<h3 id="tools">怎么测</h3>
+<ul class="plain">
+  <li><b>先算后测</b>：先用上面的方法算出理论运算量和读写量，知道"最好能多快"，再测实际花了多久，差得多的地方才值得优化。</li>
+  <li><b>计时要同步</b>：GPU 是异步的，CPU 发完指令就往下走。计时前后都要 <code>torch.cuda.synchronize()</code>，否则测到的只是发指令的时间（1.09 的做法）。</li>
+  <li><b>PyTorch profiler</b>：列出每个 kernel 花了多少时间、启动了多少次，1.09 用它数过 kernel 的个数。</li>
+  <li><b>Nsight Systems / Nsight Compute</b>：NVIDIA 的工具。前者看整条时间线，CPU、GPU、通信谁在等谁；后者深入单个 kernel，看它离屋顶线还差多远、卡在哪一级存储上。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>GPU = 很多个 SM + 显存。</b>每个 SM 里有 CUDA 核、Tensor Core、寄存器和共享内存；只有矩阵乘法能用 Tensor Core。</li>
+  <li><b>线程按 warp 执行</b>，32 个一起做同一条指令；SM 靠同时驻留很多 warp 来藏住等显存的时间。</li>
+  <li><b>三种瓶颈：算、搬、额外开销。</b>算术强度低于约 300 次运算每字节的计算都被显存带宽卡住，大模型里大多数运算都是这样。</li>
+  <li><b>MFU 衡量整次训练</b>：我们的小模型约 20%，前沿模型的大规模训练在 30% 到 40%。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://horace.io/brrr_intro.html">Horace He，Making Deep Learning Go Brrrr From First Principles（三种瓶颈），2022</a></li><li><a href="https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf">NVIDIA，Ada GPU Architecture 白皮书</a></li><li><a href="https://www.nvidia.cn/content/dam/en-zz/Solutions/design-visualization/rtx-5880/proviz-rtx-5880-ada-datasheet-print-zhCN-3082478.pdf">NVIDIA，RTX 5880 Ada 数据表（中文）</a></li><li><a href="https://modal.com/gpu-glossary/readme">Modal，GPU Glossary（GPU 名词手册，有中文版）</a></li><li><a href="https://people.eecs.berkeley.edu/~kubitron/cs252/handouts/papers/RooflineVyNoYellow.pdf">Williams 等，Roofline: An Insightful Visual Performance Model，2009</a></li><li><a href="https://jax-ml.github.io/scaling-book/roofline">Google DeepMind，How to Scale Your Model：All About Rooflines</a></li><li><a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf">Mistral AI，Mistral Large 4 技术报告（2.3 节，MFU 36%），2026</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（训练成本），2024</a></li></ul>
+
+<div class="nextsec"><a href="2.11.html">上一节：2.11 回顾</a> · <a href="3.02.html">下一节：3.02 显存账</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

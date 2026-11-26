@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.08 ZeRO 与 FSDP · scratch2modern</title>
+<meta name="description" content="3.08：ZeRO 和 FSDP。把参数、梯度、优化器状态切开分到各张卡；以及 DeepSeek-V4 为 Muon 做的改造。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.08 ZeRO 与 FSDP · scratch2modern">
+<meta property="og:description" content="3.08：ZeRO 和 FSDP。把参数、梯度、优化器状态切开分到各张卡；以及 DeepSeek-V4 为 Muon 做的改造。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.08"><ol class="subs" hidden><li><a href="#what">三个阶段</a></li><li><a href="#fsdp">FSDP</a></li><li><a href="#frontier">前沿训练怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.08 ZeRO 与 FSDP</h2>
+<div class="summary"><div><span class="k">这一节</span>参数、梯度、优化器状态不用每张卡都存一份，切开分给大家</div><div><span class="k">要点</span>ZeRO-1、2 通信不变；ZeRO-3 多一半通信、每卡只存 1/N；Muon 要求按整个矩阵分配</div></div>
+
+<p>3.07 的数据并行有一个明显的浪费：每张卡都存着一整份参数、梯度和优化器状态。3.02 算过，混合精度的 Adam 每个参数要 16 字节，70 亿参数就是 112 GB，一张卡根本放不下，复制几百份更是浪费。ZeRO（DeepSpeed，2019）的想法很简单：<b>这些东西不用每张卡都存一份，切开分给大家，用到的时候再凑</b>。PyTorch 自己的实现叫 FSDP。这一节没有我们自己的实验。</p>
+
+<h3 id="what">三个阶段</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 344" role="img" aria-label="数据并行和 ZeRO 三个阶段：每张卡存什么">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="28.0" text-anchor="start" style="font-size:13px">普通数据并行</text>
+<rect class="k-at" x="20.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="45.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="70.0" y="38.0" width="150.0" height="26.0" rx="2"/>
+<text class="sm" x="120.0" y="80.0" text-anchor="middle">卡 0</text>
+<rect class="k-at" x="240.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="265.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="290.0" y="38.0" width="150.0" height="26.0" rx="2"/>
+<text class="sm" x="340.0" y="80.0" text-anchor="middle">卡 1</text>
+<rect class="k-at" x="460.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="485.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="510.0" y="38.0" width="150.0" height="26.0" rx="2"/>
+<text class="sm" x="560.0" y="80.0" text-anchor="middle">卡 2</text>
+<rect class="k-at" x="680.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="705.0" y="38.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="730.0" y="38.0" width="150.0" height="26.0" rx="2"/>
+<text class="sm" x="780.0" y="80.0" text-anchor="middle">卡 3</text>
+<text class="nt" x="20.0" y="104.0" text-anchor="start" style="font-size:13px">ZeRO-1：切优化器状态</text>
+<rect class="k-at" x="20.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="45.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="70.0" y="114.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="70.0" y="114.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="120.0" y="156.0" text-anchor="middle">卡 0</text>
+<rect class="k-at" x="240.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="265.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="290.0" y="114.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="327.5" y="114.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="340.0" y="156.0" text-anchor="middle">卡 1</text>
+<rect class="k-at" x="460.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="485.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="510.0" y="114.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="585.0" y="114.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="560.0" y="156.0" text-anchor="middle">卡 2</text>
+<rect class="k-at" x="680.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="705.0" y="114.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="730.0" y="114.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="842.5" y="114.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="780.0" y="156.0" text-anchor="middle">卡 3</text>
+<text class="nt" x="20.0" y="180.0" text-anchor="start" style="font-size:13px">ZeRO-2：再切梯度</text>
+<rect class="k-at" x="20.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="45.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="45.0" y="190.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="70.0" y="190.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="70.0" y="190.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="120.0" y="232.0" text-anchor="middle">卡 0</text>
+<rect class="k-at" x="240.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="265.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="271.2" y="190.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="290.0" y="190.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="327.5" y="190.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="340.0" y="232.0" text-anchor="middle">卡 1</text>
+<rect class="k-at" x="460.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="485.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="497.5" y="190.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="510.0" y="190.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="585.0" y="190.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="560.0" y="232.0" text-anchor="middle">卡 2</text>
+<rect class="k-at" x="680.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="bx nm" x="705.0" y="190.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="723.8" y="190.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="730.0" y="190.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="842.5" y="190.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="780.0" y="232.0" text-anchor="middle">卡 3</text>
+<text class="nt" x="20.0" y="256.0" text-anchor="start" style="font-size:13px">ZeRO-3 / FSDP：参数也切</text>
+<rect class="bx nm" x="20.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-at" x="20.0" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="45.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="45.0" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="70.0" y="266.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="70.0" y="266.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="120.0" y="308.0" text-anchor="middle">卡 0</text>
+<rect class="bx nm" x="240.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-at" x="246.2" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="265.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="271.2" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="290.0" y="266.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="327.5" y="266.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="340.0" y="308.0" text-anchor="middle">卡 1</text>
+<rect class="bx nm" x="460.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-at" x="472.5" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="485.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="497.5" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="510.0" y="266.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="585.0" y="266.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="560.0" y="308.0" text-anchor="middle">卡 2</text>
+<rect class="bx nm" x="680.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-at" x="698.8" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="705.0" y="266.0" width="25.0" height="26.0" rx="2"/>
+<rect class="k-li" x="723.8" y="266.0" width="6.2" height="26.0" rx="2"/>
+<rect class="bx nm" x="730.0" y="266.0" width="150.0" height="26.0" rx="2"/>
+<rect class="k-mo" x="842.5" y="266.0" width="37.5" height="26.0" rx="2"/>
+<text class="sm" x="780.0" y="308.0" text-anchor="middle">卡 3</text>
+</svg></figure>
+<p class="cap">Ψ 是参数个数。普通数据并行每张卡存全部 16Ψ 字节；ZeRO 每一阶段多切掉一样。</p>
+<p class="cap" style="margin-top:-12px;line-height:2"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-at);border:1px solid var(--k-at-s)"></span>参数（bf16，2 字节）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-li);border:1px solid var(--k-li-s)"></span>梯度（2 字节）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-mo);border:1px solid var(--k-mo-s)"></span>fp32 主参数 + Adam 的 m、v（12 字节）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-nm);border:1px solid var(--k-nm-s)"></span>不在这张卡上</span></p>
+<ul class="plain">
+  <li><b>ZeRO-1：只切优化器状态。</b>每张卡只负责更新 1/N 的参数。反向以后，用 reduce-scatter 代替 all-reduce，每张卡只拿到自己那一段梯度的总和，更新自己那段参数，再用 all-gather 把更新后的参数发给大家。3.07 说过 all-reduce = reduce-scatter + all-gather，所以<b>通信量和普通数据并行一样</b>，优化器状态却只剩 1/N。</li>
+  <li><b>ZeRO-2：再切梯度。</b>反正每张卡只用自己那段梯度，其余的梯度一算完就 reduce-scatter 出去、不留着。通信量还是一样。</li>
+  <li><b>ZeRO-3：参数也切。</b>每张卡只存 1/N 的参数，算某一层之前，临时用 all-gather 把这一层的参数凑完整，用完就扔。前向、反向各要收集一次，通信量是普通数据并行的约 1.5 倍，换来每张卡只存 16Ψ/N。</li>
+</ul>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 322" role="img" aria-label="70 亿参数，每张卡上参数相关的显存（GB）">
+<line class="grid" x1="200.0" x2="200.0" y1="10" y2="282"/><text class="tick" x="200.0" y="298" text-anchor="middle">0</text>
+<line class="grid" x1="326.7" x2="326.7" y1="10" y2="282"/><text class="tick" x="326.7" y="298" text-anchor="middle">40</text>
+<line class="grid" x1="453.3" x2="453.3" y1="10" y2="282"/><text class="tick" x="453.3" y="298" text-anchor="middle">80</text>
+<line class="grid" x1="580.0" x2="580.0" y1="10" y2="282"/><text class="tick" x="580.0" y="298" text-anchor="middle">120</text>
+<text class="lab" x="190" y="32" text-anchor="end">8 张卡，普通数据并行</text>
+<rect class="bar1" x="200" y="16" width="354.7" height="22" rx="3"/>
+<text class="val" x="562.7" y="32">112.0</text>
+<text class="lab" x="190" y="66" text-anchor="end">8 张卡，ZeRO-1</text>
+<rect class="bar1" x="200" y="50" width="121.9" height="22" rx="3"/>
+<text class="val" x="329.9" y="66">38.5</text>
+<text class="lab" x="190" y="100" text-anchor="end">8 张卡，ZeRO-2</text>
+<rect class="bar1" x="200" y="84" width="83.1" height="22" rx="3"/>
+<text class="val" x="291.1" y="100">26.2</text>
+<text class="lab" x="190" y="134" text-anchor="end">8 张卡，ZeRO-3</text>
+<rect class="bar2" x="200" y="118" width="44.3" height="22" rx="3"/>
+<text class="val" x="252.3" y="134">14.0</text>
+<text class="lab" x="190" y="168" text-anchor="end">64 张卡，普通数据并行</text>
+<rect class="bar1" x="200" y="152" width="354.7" height="22" rx="3"/>
+<text class="val" x="562.7" y="168">112.0</text>
+<text class="lab" x="190" y="202" text-anchor="end">64 张卡，ZeRO-1</text>
+<rect class="bar1" x="200" y="186" width="92.8" height="22" rx="3"/>
+<text class="val" x="300.8" y="202">29.3</text>
+<text class="lab" x="190" y="236" text-anchor="end">64 张卡，ZeRO-2</text>
+<rect class="bar1" x="200" y="220" width="49.2" height="22" rx="3"/>
+<text class="val" x="257.2" y="236">15.5</text>
+<text class="lab" x="190" y="270" text-anchor="end">64 张卡，ZeRO-3</text>
+<rect class="bar2" x="200" y="254" width="5.5" height="22" rx="3"/>
+<text class="val" x="213.5" y="270">1.8</text>
+</svg></figure>
+<p class="cap">只算参数、梯度、优化器状态，不算激活。</p>
+<p>普通数据并行不管多少张卡，每张都要 112 GB；ZeRO-3 在 8 张卡上就降到 14 GB，64 张卡上不到 2 GB。前两个阶段是"白送的"，不多花通信；第三阶段多花一半的通信，换来参数也被切开。</p>
+
+<h3 id="fsdp">FSDP</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 190" role="img" aria-label="FSDP：用到哪一层，临时把哪一层的参数拼完整">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="32.0" text-anchor="start" style="font-size:13px">通信</text>
+<text class="nt" x="20.0" y="92.0" text-anchor="start" style="font-size:13px">计算</text>
+<rect class="k-li" x="120.0" y="14.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="195.0" y="33.0" text-anchor="middle" style="font-size:11px">all-gather 第 2 层参数</text>
+<rect class="k-at" x="80.0" y="74.0" width="180.0" height="28.0" rx="6"/>
+<text class="bt" x="170.0" y="93.0" text-anchor="middle" style="font-size:11px">第 1 层前向（用完就丢）</text>
+<rect class="k-li" x="320.0" y="14.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="395.0" y="33.0" text-anchor="middle" style="font-size:11px">all-gather 第 3 层参数</text>
+<rect class="k-at" x="280.0" y="74.0" width="180.0" height="28.0" rx="6"/>
+<text class="bt" x="370.0" y="93.0" text-anchor="middle" style="font-size:11px">第 2 层前向（用完就丢）</text>
+<rect class="k-li" x="520.0" y="14.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="595.0" y="33.0" text-anchor="middle" style="font-size:11px">all-gather 第 4 层参数</text>
+<rect class="k-at" x="480.0" y="74.0" width="180.0" height="28.0" rx="6"/>
+<text class="bt" x="570.0" y="93.0" text-anchor="middle" style="font-size:11px">第 3 层前向（用完就丢）</text>
+<rect class="k-li" x="720.0" y="14.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="795.0" y="33.0" text-anchor="middle" style="font-size:11px">all-gather 第 5 层参数</text>
+<rect class="k-at" x="680.0" y="74.0" width="180.0" height="28.0" rx="6"/>
+<text class="bt" x="770.0" y="93.0" text-anchor="middle" style="font-size:11px">第 4 层前向（用完就丢）</text>
+<text class="sm" x="450.0" y="140.0" text-anchor="middle">前向：算第 i 层的同时，先把第 i + 1 层的参数从各卡收集过来；算完把非本卡的部分扔掉</text>
+<text class="sm" x="450.0" y="160.0" text-anchor="middle">反向：同样先收集参数，算完梯度用 reduce-scatter，每张卡只留自己那一段</text>
+</svg></figure>
+<p class="cap">示意：FSDP 的前向。通信和计算错开一层，提前把下一层的参数收集好。</p>
+<p>FSDP（Fully Sharded Data Parallel）是 PyTorch 里的 ZeRO-3。实现的关键还是重叠：算第 i 层的时候，就开始收集第 i + 1 层的参数。只要一层的计算比收集它的参数慢，通信就完全藏住了。2024 年的 FSDP2 改成按每个参数单独切分，和 PyTorch 的分布式张量（DTensor）打通，更容易和 3.09 以后的张量并行、流水线并行组合。</p>
+<p><b>混合切分</b>（HSDP）：机器内部的卡之间带宽高，就在机器内部做 ZeRO-3；机器之间带宽低，就只做普通的数据并行复制。这样 all-gather 只在机器内部发生。</p>
+
+<h3 id="frontier">前沿训练怎么做</h3>
+<ul class="plain">
+  <li><b>DeepSeek-V3</b>：数据并行这一维用 ZeRO-1，模型本身靠流水线并行和专家并行切开（3.10、3.12）。</li>
+  <li><b>Mistral Large 4</b>：在 3840 张 GB200 上训练，用 ZeRO-2。</li>
+  <li><b>DeepSeek-V4：Muon 和 ZeRO 的矛盾。</b>Adam 是逐元素的：每个参数的更新只看它自己的梯度，一个矩阵随便切开分给几张卡，各更新各的就行。Muon 不是：它要对整个梯度矩阵做 Newton–Schulz 正交化（1.06），切开了就算不了。DeepSeek-V4 的办法是不切矩阵，而是<b>把整个矩阵分给某张卡</b>：用背包算法把各个参数矩阵分配到各张卡上，让每张卡的工作量差不多（每张卡最多管 5 个矩阵，补齐带来的显存浪费不到 10%）；卡数再多时，多出来的卡就重复计算同样的更新。MoE 的专家矩阵很多，按专家整个分配，切起来很自然。形状相同的矩阵还会合在一起批量做 Newton–Schulz，用满 GPU。</li>
+</ul>
+<p>这个例子说明：<b>优化器的选择会直接影响分布式的设计</b>。1.06 里我们只关心 Muon 的 loss 比 Adam 低多少，到了几千张卡上，它还要求整个训练框架为它改造。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>ZeRO-1、2</b> 切优化器状态和梯度，通信量和普通数据并行一样，几乎是白送的。</li>
+  <li><b>ZeRO-3 / FSDP</b> 连参数也切，用到哪层临时凑哪层，多花约一半通信，每张卡只存 16Ψ/N。</li>
+  <li><b>前沿实践</b>：DeepSeek-V3 用 ZeRO-1，Mistral Large 4 用 ZeRO-2；DeepSeek-V4 为 Muon 改成按整个矩阵分配。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/1910.02054">Rajbhandari 等，ZeRO: Memory Optimizations Toward Training Trillion Parameter Models，2019</a></li><li><a href="https://arxiv.org/abs/2304.11277">Zhao 等，PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel，2023</a></li><li><a href="https://docs.pytorch.org/tutorials/intermediate/FSDP_tutorial.html">PyTorch 教程：Getting Started with Fully Sharded Data Parallel（FSDP2）</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（3.4.1 节 Muon 的高效实现），2026</a></li><li><a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf">Mistral AI，Mistral Large 4 技术报告（2.3 节训练），2026</a></li><li><a href="https://huggingface.co/spaces/nanotron/ultrascale-playbook">Hugging Face，The Ultra-Scale Playbook（ZeRO 一章）</a></li></ul>
+
+<div class="nextsec"><a href="3.07.html">上一节：3.07 数据并行</a> · <a href="3.09.html">下一节：3.09 张量并行</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

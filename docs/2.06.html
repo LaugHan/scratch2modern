@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.06 形状 · scratch2modern</title>
+<meta name="description" content="2.06：模型的形状。深还是宽，embedding 和输出层要不要共用一个矩阵；以及前沿模型的形状和词表。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="2.06 形状 · scratch2modern">
+<meta property="og:description" content="2.06：模型的形状。深还是宽，embedding 和输出层要不要共用一个矩阵；以及前沿模型的形状和词表。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="2.06"><ol class="subs" hidden><li><a href="#what">深与宽，共享与不共享</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#how">我们怎么比</a></li><li><a href="#result">结果</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第二章 · 模型结构</div>
+<h2>2.06 形状</h2>
+<div class="summary"><div><span class="k">这一节</span>深还是宽；embedding 和输出层要不要共享</div><div><span class="k">结果</span>5 到 14 层差别很小；共享以后参数少 35%、loss 不变；之后用共享，3.531</div></div>
+
+<p>前面几节都在改每一层里面的东西，这一节改整体的形状：</p>
+<ul class="plain">
+  <li><b>深还是宽</b>：Transformer 的参数一定时，排成少而宽的层好，还是多而窄的层好；</li>
+  <li><b>embedding 和输出层要不要共用一个矩阵。</b></li>
+</ul>
+<p>先看我们的参数都在哪（2.05 的 GQA-2，8 层、宽 512）：embedding（50257 × 512）25.7M，占 35%；输出层（512 × 50257）25.7M，占 35%；8 个 block 合起来 22.2M，只占 30%。<b>词表有 5 万、模型只有 512 宽，70% 的参数在两张大表里。</b>这两个问题都和这件事有关：宽度一变，两张表跟着变；共享两张表，能省掉总参数的 35%。</p>
+
+<h3 id="what">深与宽，共享与不共享</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 240" role="img" aria-label="五种形状：block 参数相同，宽和层数不同">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="k-ff" x="28.1" y="170.5" width="163.8" height="18.0" rx="1"/>
+<rect class="k-ff" x="28.1" y="151.0" width="163.8" height="18.0" rx="1"/>
+<text class="nt" x="110.0" y="212.0" text-anchor="middle" style="font-size:14px">1024 × 2</text>
+<rect class="k-ff" x="230.8" y="177.2" width="102.4" height="11.3" rx="1"/>
+<rect class="k-ff" x="230.8" y="164.5" width="102.4" height="11.3" rx="1"/>
+<rect class="k-ff" x="230.8" y="151.7" width="102.4" height="11.3" rx="1"/>
+<rect class="k-ff" x="230.8" y="138.9" width="102.4" height="11.3" rx="1"/>
+<rect class="k-ff" x="230.8" y="126.2" width="102.4" height="11.3" rx="1"/>
+<text class="nt" x="282.0" y="212.0" text-anchor="middle" style="font-size:14px">640 × 5</text>
+<rect class="k-at" x="413.0" y="179.5" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="169.0" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="158.5" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="148.0" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="137.4" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="126.9" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="116.4" width="81.9" height="9.0" rx="1"/>
+<rect class="k-at" x="413.0" y="105.9" width="81.9" height="9.0" rx="1"/>
+<text class="nt" x="454.0" y="212.0" text-anchor="middle" style="font-size:14px">512 × 8</text>
+<rect class="k-ff" x="595.3" y="181.7" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="173.5" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="165.2" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="157.0" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="148.7" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="140.4" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="132.2" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="123.9" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="115.7" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="107.4" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="99.2" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="90.9" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="82.6" width="61.4" height="6.8" rx="1"/>
+<rect class="k-ff" x="595.3" y="74.4" width="61.4" height="6.8" rx="1"/>
+<text class="nt" x="626.0" y="212.0" text-anchor="middle" style="font-size:14px">384 × 14</text>
+<rect class="k-ff" x="777.5" y="184.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="178.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="172.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="166.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="160.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="154.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="148.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="142.0" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="135.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="129.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="123.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="117.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="111.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="105.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="99.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="93.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="87.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="81.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="75.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="69.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="63.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="57.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="51.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="45.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="39.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="33.9" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="27.8" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="21.8" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="15.8" width="41.0" height="4.5" rx="1"/>
+<rect class="k-ff" x="777.5" y="9.8" width="41.0" height="4.5" rx="1"/>
+<text class="nt" x="798.0" y="212.0" text-anchor="middle" style="font-size:14px">256 × 30</text>
+<text class="sm" x="450.0" y="234.0" text-anchor="middle">每层画成一个横条，宽和高都正比于宽度 d，面积正比于这一层的参数；五座塔的总面积差不多</text>
+</svg></figure>
+<p class="cap">红色是基线 512 × 8。每头固定 64 维，宽度 d 对应 d / 64 个头。</p>
+<ul class="plain">
+  <li><b>宽的好处</b>：每层的向量维数更大，一层里能放下更多信息；矩阵大，GPU 跑得满。</li>
+  <li><b>深的好处</b>：层数多，可以一步步组合，比如"先用注意力找到相关的 token，再根据找到的东西去找下一个"，每一步都要一层。</li>
+  <li>Kaplan 等（2020）的 scaling law 发现，只看 block 的参数时，形状在很宽的范围里影响都不大。MobileLLM（Liu 等 2024）在 1 亿参数上的结论是<b>小模型越深越好</b>，他们的 125M 模型是 30 层、宽 576。</li>
+</ul>
+<p><b>共享</b>：embedding 是一个 50257 × 512 的矩阵 E，第 i 行是 token i 的输入向量；输出层是另一个同样大的矩阵 W，第 i 行和最后的向量做点积，得到 token i 的分数。共享就是让 W = E：同一个向量，既表示"输入是 token i"，又用来给"下一个是 token i"打分。原版 Transformer 和 GPT-2 就是共享的。<b>共享省的是参数，不是计算</b>：输出层的矩阵乘照样要算一遍。</p>
+
+<h3 id="frontier">现在的大模型怎么做</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>模型</th><th>宽 × 层</th><th>词表</th><th>共享</th></tr></thead><tbody><tr><td>Llama 3 70B（2024）</td><td>8192 × 80</td><td>128256</td><td>否</td></tr><tr><td>DeepSeek-V3（2024）/ V4-Pro（2026）</td><td>7168 × 61</td><td>129280</td><td>否</td></tr><tr><td>DeepSeek-V4.1-Flash（2026）</td><td>5120 × 40</td><td>129280</td><td>否</td></tr><tr><td>Qwen3-235B（2025）</td><td>4096 × 94</td><td>151936</td><td>否</td></tr><tr><td>Qwen3.5-397B（2026）</td><td>4096 × 60</td><td>248320</td><td>否</td></tr><tr><td>Qwen3.8-2.4T（2026）</td><td>8192 × 92</td><td>248320</td><td>否</td></tr><tr><td>Kimi K3（2026）</td><td>7168 × 93</td><td>163840</td><td>否</td></tr><tr><td>GLM-5（2026）</td><td>6144 × 78</td><td>154880</td><td>否</td></tr><tr><td>MiniMax M3（2026）</td><td>6144 × 60</td><td>200064</td><td>否</td></tr><tr><td>Mistral Large 4（2026）</td><td>6144 × 72</td><td>204800</td><td>否</td></tr><tr><td>gpt-oss-120b（2025）</td><td>2880 × 36</td><td>201088</td><td>否</td></tr><tr><td>Gemma 4 31B（2026）</td><td>5376 × 60</td><td>262144</td><td><b>是</b></td></tr><tr><td>我们（2.05）</td><td>512 × 8</td><td>50257</td><td>否（这一节比较）</td></tr></tbody></table></div>
+<p>表里的数都来自各模型的 config.json。几件值得注意的事：</p>
+<ul class="plain">
+  <li><b>形状都在"中间那一段"</b>：宽几千、几十层，宽 / 层数在 40 到 130 之间。没有人用两三层或者宽到极端的形状。</li>
+  <li><b>层数开始往回收。</b>GLM-4.7 是 92 层，GLM-5 减到 78 层、加宽；Qwen3 最大的模型 94 层，参数更多的 Qwen3.5 最大模型只有 60 层。一个可能的原因是延迟：层只能一层层顺序算，生成时每一步都要走完所有层。</li>
+  <li><b>词表越来越大</b>：从 Llama 3 的 12.8 万，到 MiniMax、Mistral、gpt-oss 的 20 万左右，Qwen3.5 的 24.8 万、Gemma 的 26.2 万。词表大，同一段文字切成的 token 少，尤其是中文和其他非英语语言，模型一次能看的内容和生成速度都跟着变好。代价是两张表更大，但对几千宽的模型，表只占百分之几。</li>
+  <li><b>共享只在 Gemma 和小模型里还在用。</b>Llama 3.2 的 1B 和 3B、Qwen 的小模型共享；大模型几乎都不共享。原因看下图：</li>
+</ul>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 780 200" role="img" aria-label="参数在 embedding、输出层和 Transformer 层之间怎么分">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="170.0" y="30.0" text-anchor="end" style="font-size:13px">我们（2.05）</text>
+<rect class="k-at" x="180.0" y="12.0" width="196.0" height="24.0" rx="2"/>
+<text class="sm" x="278.0" y="29.0" text-anchor="middle">35%</text>
+<rect class="k-mem" x="376.0" y="12.0" width="196.0" height="24.0" rx="2"/>
+<text class="sm" x="474.0" y="29.0" text-anchor="middle">35%</text>
+<rect class="k-ff" x="572.0" y="12.0" width="168.0" height="24.0" rx="2"/>
+<text class="sm" x="656.0" y="29.0" text-anchor="middle">30%</text>
+<text class="nt" x="170.0" y="64.0" text-anchor="end" style="font-size:13px">我们，共享以后</text>
+<rect class="k-at" x="180.0" y="46.0" width="302.4" height="24.0" rx="2"/>
+<text class="sm" x="331.2" y="63.0" text-anchor="middle">54%</text>
+<rect class="k-ff" x="482.4" y="46.0" width="257.6" height="24.0" rx="2"/>
+<text class="sm" x="611.2" y="63.0" text-anchor="middle">46%</text>
+<text class="nt" x="170.0" y="98.0" text-anchor="end" style="font-size:13px">Llama 3.2 1B（共享）</text>
+<rect class="k-at" x="180.0" y="80.0" width="117.6" height="24.0" rx="2"/>
+<text class="sm" x="238.8" y="97.0" text-anchor="middle">21%</text>
+<rect class="k-ff" x="297.6" y="80.0" width="442.4" height="24.0" rx="2"/>
+<text class="sm" x="518.8" y="97.0" text-anchor="middle">79%</text>
+<text class="nt" x="170.0" y="132.0" text-anchor="end" style="font-size:13px">Gemma 4 31B（共享）</text>
+<rect class="k-at" x="180.0" y="114.0" width="25.2" height="24.0" rx="2"/>
+<rect class="k-ff" x="205.2" y="114.0" width="534.8" height="24.0" rx="2"/>
+<text class="sm" x="472.6" y="131.0" text-anchor="middle">95.5%</text>
+<text class="nt" x="170.0" y="166.0" text-anchor="end" style="font-size:13px">Llama 3 70B（不共享）</text>
+<rect class="k-at" x="180.0" y="148.0" width="8.4" height="24.0" rx="2"/>
+<rect class="k-mem" x="188.4" y="148.0" width="8.4" height="24.0" rx="2"/>
+<rect class="k-ff" x="196.8" y="148.0" width="543.2" height="24.0" rx="2"/>
+<text class="sm" x="468.4" y="165.0" text-anchor="middle">97%</text>
+<rect class="k-at" x="180.0" y="186.0" width="14.0" height="11.0" rx="2"/>
+<text class="sm" x="200.0" y="196.0" text-anchor="start">embedding</text>
+<rect class="k-mem" x="340.0" y="186.0" width="14.0" height="11.0" rx="2"/>
+<text class="sm" x="360.0" y="196.0" text-anchor="start">输出层</text>
+<rect class="k-ff" x="500.0" y="186.0" width="14.0" height="11.0" rx="2"/>
+<text class="sm" x="520.0" y="196.0" text-anchor="start">Transformer 层</text>
+</svg></figure>
+<p class="cap">参数在三部分之间的比例。Gemma 4 31B 的词表有 26 万，即使共享，表也只占 4.5%。</p>
+<p>模型一大，两张表的占比就微不足道，共享省不了多少，分开还能让输入和输出各学各的。对我们这种小模型，表占 70%，共享就是大事。</p>
+
+<h3 id="how">我们怎么比</h3>
+<p>设定和 2.05 的 GQA-2 相同，学习率不重新扫。基线是它（512 × 8，不共享，3.532）。</p>
+<ul class="plain">
+  <li><b>A. 深还是宽</b>：block 的参数固定在约 22M，只改宽和层数（上面五座塔）。这是 Kaplan 的比法。代价是两张表跟着宽度变，最宽和最窄的总参数差 2.6 倍。</li>
+  <li><b>B. 共享</b>：共享；以及共享以后，把省下的 25.7M 参数拿去加 9 层（17 层），总参数和基线持平，这是 MobileLLM 的论点。</li>
+</ul>
+
+<h3 id="result">结果</h3>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 300" role="img" aria-label="形状和 val loss">
+<line class="grid" x1="56" x2="640" y1="254.0" y2="254.0"/><text class="tick" x="48" y="258.0" text-anchor="end">3.5</text>
+<line class="grid" x1="56" x2="640" y1="179.0" y2="179.0"/><text class="tick" x="48" y="183.0" text-anchor="end">3.55</text>
+<line class="grid" x1="56" x2="640" y1="104.0" y2="104.0"/><text class="tick" x="48" y="108.0" text-anchor="end">3.6</text>
+<line class="grid" x1="56" x2="640" y1="29.0" y2="29.0"/><text class="tick" x="48" y="33.0" text-anchor="end">3.65</text>
+<text class="tick" x="172.8" y="272" text-anchor="middle">2</text>
+<text class="tick" x="327.2" y="272" text-anchor="middle">5</text>
+<text class="tick" x="406.4" y="272" text-anchor="middle">8</text>
+<text class="tick" x="500.7" y="272" text-anchor="middle">14</text>
+<text class="tick" x="629.1" y="272" text-anchor="middle">30</text>
+<text class="tick" x="348" y="294" text-anchor="middle">层数（宽度相应变化：1024、640、512、384、256，对数坐标）</text>
+<text class="tick" x="12" y="134" text-anchor="middle" transform="rotate(-90 12 134)">val loss</text>
+<path class="avg" d="M172.8,45.5 L327.2,171.5 L406.4,206.0 L500.7,200.0 L629.1,129.5"/>
+<circle class="pt" cx="172.8" cy="45.5" r="4.5"/><text class="val" x="172.8" y="35.5" text-anchor="middle">3.639</text><circle class="pt" cx="327.2" cy="171.5" r="4.5"/><text class="val" x="327.2" y="161.5" text-anchor="middle">3.555</text><circle class="pt" cx="406.4" cy="206.0" r="4.5"/><text class="val" x="406.4" y="196.0" text-anchor="middle">3.532</text><circle class="pt" cx="500.7" cy="200.0" r="4.5"/><text class="val" x="500.7" y="190.0" text-anchor="middle">3.536</text><circle class="pt" cx="629.1" cy="129.5" r="4.5"/><text class="val" x="629.1" y="119.5" text-anchor="middle">3.583</text></svg></figure>
+<p class="cap">block 参数相同的五种形状。</p>
+<ul class="plain">
+  <li><b>5 到 14 层之间差别很小</b>（0.023 以内），8 层和 14 层几乎一样。和 Kaplan 的结论一致：形状在很宽的范围里不太要紧。</li>
+  <li><b>只有 2 层最差</b>，高 0.107。它的输出层计算量还是 512 × 8 的两倍，宽度多出来的计算没有换来效果，2 层能做的组合太少。</li>
+  <li><b>30 层也变差</b>，高 0.052，和 MobileLLM 的"越深越好"不一样。可能的原因（都没有单独验证）：宽 256 只剩 4 个头；Muon 的学习率是在宽 512 时扫的；MobileLLM 的 30 层模型宽 576，没有窄到这个程度。</li>
+</ul>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 186" role="img" aria-label="共享与否的 val loss">
+<line class="grid" x1="210.0" x2="210.0" y1="10" y2="146"/><text class="tick" x="210.0" y="162" text-anchor="middle">3.4</text>
+<line class="grid" x1="302.5" x2="302.5" y1="10" y2="146"/><text class="tick" x="302.5" y="162" text-anchor="middle">3.45</text>
+<line class="grid" x1="395.0" x2="395.0" y1="10" y2="146"/><text class="tick" x="395.0" y="162" text-anchor="middle">3.5</text>
+<line class="grid" x1="487.5" x2="487.5" y1="10" y2="146"/><text class="tick" x="487.5" y="162" text-anchor="middle">3.55</text>
+<line class="grid" x1="580.0" x2="580.0" y1="10" y2="146"/><text class="tick" x="580.0" y="162" text-anchor="middle">3.6</text>
+<text class="lab" x="200" y="32" text-anchor="end">不共享（73.7M）</text>
+<rect class="bar1" x="210" y="16" width="244.2" height="22" rx="3"/>
+<text class="val" x="462.2" y="32">3.532</text>
+<text class="lab" x="200" y="66" text-anchor="end">共享（47.9M）</text>
+<rect class="bar2" x="210" y="50" width="242.4" height="22" rx="3"/>
+<text class="val" x="460.4" y="66">3.531</text>
+<text class="lab" x="200" y="100" text-anchor="end">共享，加到 17 层（72.8M）</text>
+<rect class="bar1" x="210" y="84" width="66.6" height="22" rx="3"/>
+<text class="val" x="284.6" y="100">3.436</text>
+<text class="lab" x="200" y="134" text-anchor="end">不共享，256 × 30（47.2M）</text>
+<rect class="bar1" x="210" y="118" width="338.6" height="22" rx="3"/>
+<text class="val" x="556.6" y="134">3.583</text>
+</svg></figure>
+<p class="cap">共享与否。括号里是总参数。</p>
+<ul class="plain">
+  <li><b>共享以后少了 25.7M 参数，loss 一点没变</b>（3.531 对 3.532），训练早期还更好。单独一份输出层的那 25.7M 参数几乎什么都没贡献。</li>
+  <li><b>省下的参数拿去加 9 层，loss 低了 0.096。</b>同样的参数预算，放在 Transformer 层里比放在 embedding 表里有用得多。但这不是免费的：17 层的 block 计算量是 8 层的两倍多，训练时间长约 50%。共享让我们在<b>参数预算</b>不变时加层，不是在<b>计算预算</b>不变时。</li>
+  <li><b>同样约 47M 的总参数</b>，"共享、保持宽 512"（3.531）比"不共享、缩到宽 256 堆 30 层"（3.583）好 0.052。小模型要省参数，共享比变窄划算。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>形状在 5 到 14 层之间影响很小</b>；太浅和太窄太深都明显变差。大模型也都在这个"中间段"，并且为了延迟开始减少层数。</li>
+  <li><b>共享 embedding 和输出层，参数少 35%，loss 不变。</b>这是小模型的事；大模型的词表虽然到了二十几万，表只占百分之几，基本不共享。</li>
+  <li><b>之后各节用共享、512 × 8</b>：val loss 3.531，47.9M 参数。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2001.08361">Kaplan 等，Scaling Laws for Neural Language Models，2020</a></li><li><a href="https://arxiv.org/abs/2402.14905">Liu 等，MobileLLM: Optimizing Sub-billion Parameter Language Models for On-Device Use Cases，2024</a></li><li><a href="https://arxiv.org/abs/1608.05859">Press、Wolf，Using the Output Embedding to Improve Language Models（共享），2016</a></li><li><a href="https://magazine.sebastianraschka.com/p/a-dream-of-spring-for-open-weight">Raschka，A Dream of Spring for Open-Weight LLMs（GLM-5 减少层数），2026</a></li><li><a href="https://huggingface.co/google/gemma-4-31B-it/blob/main/config.json">各模型的 config.json（Hugging Face）</a></li><li><a href="https://github.com/LaugHan/scratch2modern/tree/main/src/ch2/2.06_shape">本节代码：src/ch2/2.06_shape</a></li></ul>
+
+<div class="nextsec"><a href="2.05.html">上一节：2.05 注意力的 K、V</a> · <a href="2.07.html">下一节：2.07 MoE</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

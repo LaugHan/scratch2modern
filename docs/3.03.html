@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.03 融合 kernel · scratch2modern</title>
+<meta name="description" content="3.03：融合 kernel。为什么把几步合成一个 kernel 能快好几倍，用 Triton 写一个融合 RMSNorm，以及分块交叉熵。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.03 融合 kernel · scratch2modern">
+<meta property="og:description" content="3.03：融合 kernel。为什么把几步合成一个 kernel 能快好几倍，用 Triton 写一个融合 RMSNorm，以及分块交叉熵。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.03"><ol class="subs" hidden><li><a href="#fuse">融合</a></li><li><a href="#triton">用 Triton 写一个融合的 kernel</a></li><li><a href="#ce">一个大例子：分块的交叉熵</a></li><li><a href="#frontier">前沿模型怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.03 融合 kernel</h2>
+<div class="summary"><div><span class="k">这一节</span>把几步运算合成一个 kernel，中间结果不回显存；用 Triton 写</div><div><span class="k">要点</span>对带宽受限的运算最有效；分块交叉熵把 logits 从 6.6 GB 降到约 0.8 GB</div></div>
+
+<p>3.01 的结论是：大模型里除了大矩阵乘，几乎所有运算都被显存带宽卡住。RMSNorm、softmax、激活函数、残差相加，每个都是读一遍、做几次运算、写一遍。这一节讲最直接的对策：<b>把好几步合成一个 kernel</b>，中间结果不回显存。顺带介绍现在写 kernel 最常用的工具 Triton。</p>
+
+<h3 id="fuse">融合</h3>
+<p>以 RMSNorm 为例，用 PyTorch 一行行写：先算 x²，再求均值，再除，再乘权重。每一行都是一个单独的 kernel，每个 kernel 都要把输入从显存读进来、把结果写回显存：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 300" role="img" aria-label="不融合：每一步都往返显存；融合：只往返一次">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="220.0" y="20.0" text-anchor="middle">不融合：4 个 kernel</text>
+<text class="ttl" x="680.0" y="20.0" text-anchor="middle">融合：1 个 kernel</text>
+<rect class="k-li" x="20.0" y="250.0" width="400.0" height="34.0" rx="6"/>
+<text class="bt" x="220.0" y="272.0" text-anchor="middle" style="font-size:14px">显存</text>
+<rect class="k-li" x="480.0" y="250.0" width="400.0" height="34.0" rx="6"/>
+<text class="bt" x="680.0" y="272.0" text-anchor="middle" style="font-size:14px">显存</text>
+<rect class="k-at" x="30.0" y="60.0" width="82.0" height="40.0" rx="6"/>
+<text class="bt" x="71.0" y="85.0" text-anchor="middle" style="font-size:13px">x²</text>
+<line class="ln" x1="50.0" y1="250.0" x2="50.0" y2="100.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="92.0" y1="100.0" x2="92.0" y2="250.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="128.0" y="60.0" width="82.0" height="40.0" rx="6"/>
+<text class="bt" x="169.0" y="85.0" text-anchor="middle" style="font-size:13px">求均值</text>
+<line class="ln" x1="148.0" y1="250.0" x2="148.0" y2="100.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="190.0" y1="100.0" x2="190.0" y2="250.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="226.0" y="60.0" width="82.0" height="40.0" rx="6"/>
+<text class="bt" x="267.0" y="85.0" text-anchor="middle" style="font-size:13px">÷ rms</text>
+<line class="ln" x1="246.0" y1="250.0" x2="246.0" y2="100.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="288.0" y1="100.0" x2="288.0" y2="250.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="324.0" y="60.0" width="82.0" height="40.0" rx="6"/>
+<text class="bt" x="365.0" y="85.0" text-anchor="middle" style="font-size:13px">× g</text>
+<line class="ln" x1="344.0" y1="250.0" x2="344.0" y2="100.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="386.0" y1="100.0" x2="386.0" y2="250.0" marker-end="url(#ah1)"/>
+<text class="sm" x="220.0" y="200.0" text-anchor="middle">每一步都把结果写回显存，下一步再读出来</text>
+<rect class="k-at" x="560.0" y="60.0" width="240.0" height="40.0" rx="6"/>
+<text class="bt" x="680.0" y="85.0" text-anchor="middle" style="font-size:13px">x² → 均值 → ÷ rms → × g</text>
+<line class="ln" x1="620.0" y1="250.0" x2="620.0" y2="100.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="740.0" y1="100.0" x2="740.0" y2="250.0" marker-end="url(#ah1)"/>
+<text class="sm" x="680.0" y="150.0" text-anchor="middle">中间结果都留在寄存器里</text>
+<text class="sm" x="680.0" y="200.0" text-anchor="middle">读一次 x，写一次 y</text>
+</svg></figure>
+<p class="cap">左边 4 个 kernel，同一份数据在显存和芯片之间来回 4 趟；右边 1 个 kernel，只读一次、写一次。</p>
+<p class="cap" style="margin-top:-12px;line-height:2"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-li);border:1px solid var(--k-li-s)"></span>显存（960 GB/s）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-at);border:1px solid var(--k-at-s)"></span>在芯片上计算</span></p>
+<p>这几步每一步都只做很少的运算，时间全花在搬数据上。合成一个 kernel 以后，运算量一点没少，搬运量少了好几倍，速度就快了好几倍。这就是 Horace He 说的"深度学习编译器里最重要的一项优化"。1.09 里打开 <code>torch.compile</code> 一下快了 1.61 倍，kernel 从 190 个降到 85 个，主要靠的就是它自动做的融合。</p>
+<p>融合有边界：<b>矩阵乘法前后的小运算</b>可以融进矩阵乘的开头和结尾（比如矩阵乘完直接加偏置、过激活），但<b>两个大矩阵乘之间</b>一般不能随便融，因为每个矩阵乘都要按自己的方式分块（3.04）。注意力是个例外，3.05 的 FlashAttention 把两个矩阵乘和中间的 softmax 融到了一起。</p>
+
+<h3 id="triton">用 Triton 写一个融合的 kernel</h3>
+<p>直接用 CUDA C++ 写 kernel 要管每个线程、共享内存、同步，门槛很高。<b>Triton</b>（OpenAI，2019 年起）换了一个视角：你描述"一个程序实例处理一块数据"，块里的每个元素怎么分给线程、怎么用共享内存，交给编译器。<code>torch.compile</code> 在 GPU 上生成的代码就是 Triton。下面是一个完整的融合 RMSNorm：</p>
+<pre class="solo"><code class="language-python">import triton
+import triton.language as tl
+
+@triton.jit
+def rmsnorm_kernel(x_ptr, w_ptr, y_ptr, n_cols, eps, BLOCK: tl.constexpr):
+    row = tl.program_id(0)                      # 每个程序实例处理一行（一个 token）
+    cols = tl.arange(0, BLOCK)                  # 这一行的所有列，一次处理一整块
+    mask = cols &lt; n_cols
+    x = tl.load(x_ptr + row * n_cols + cols, mask=mask, other=0.0).to(tl.float32)
+    rms = tl.sqrt(tl.sum(x * x, axis=0) / n_cols + eps)
+    w = tl.load(w_ptr + cols, mask=mask)
+    y = x / rms * w                             # 中间结果都在寄存器里，不回显存
+    tl.store(y_ptr + row * n_cols + cols, y.to(y_ptr.dtype.element_ty), mask=mask)
+
+# 启动：有多少行就启动多少个程序实例
+# rmsnorm_kernel[(n_rows,)](x, w, y, n_cols, 1e-6, BLOCK=triton.next_power_of_2(n_cols))</code></pre>
+<ul class="plain">
+  <li><code>tl.program_id(0)</code>：这是第几个程序实例。我们按行切，每个实例算一个 token 的那一行。</li>
+  <li><code>tl.arange</code>、<code>tl.load</code>：一次读进一整块数，后面的运算都是对整块做的，不用写循环。</li>
+  <li>整行读进来以后，平方、求和、开方、除、乘全在寄存器里完成，最后只写一次。</li>
+</ul>
+<p>Triton 的官方教程从向量加法、融合 softmax 一路写到矩阵乘法和注意力，是学写 kernel 最好的起点。写熟了以后，3.04、3.05 里的分块思想都能用 Triton 表达。</p>
+
+<h3 id="ce">一个大例子：分块的交叉熵</h3>
+<p>3.02 算过：我们 2.01 的模型一步要算 32768 × 50304 ≈ 16.5 亿个 logits，fp32 存一份就是 6.6 GB，是显存峰值的大头。可是算 loss 时，每个 token 只需要自己那一行 logits，算完 loss 和梯度就没用了。</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 220" role="img" aria-label="分块交叉熵：不把全部 logits 同时存下来">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="220.0" y="20.0" text-anchor="middle">一次算完</text>
+<text class="ttl" x="680.0" y="20.0" text-anchor="middle">分块算</text>
+<rect class="k-at" x="40.0" y="40.0" width="360.0" height="140.0" rx="6"/>
+<text class="bt" x="220.0" y="107.0" text-anchor="middle" style="font-size:14px">32768 × 50304 的 logits</text>
+<text class="bs" x="220.0" y="123.0" text-anchor="middle">fp32 约 6.6 GB</text>
+<rect class="bx nm" x="500.0" y="40.0" width="360.0" height="15.0" rx="2"/>
+<rect class="bx nm" x="500.0" y="57.5" width="360.0" height="15.0" rx="2"/>
+<rect class="k-at" x="500.0" y="75.0" width="360.0" height="15.0" rx="2"/>
+<rect class="bx nm" x="500.0" y="92.5" width="360.0" height="15.0" rx="2"/>
+<rect class="bx nm" x="500.0" y="110.0" width="360.0" height="15.0" rx="2"/>
+<rect class="bx nm" x="500.0" y="127.5" width="360.0" height="15.0" rx="2"/>
+<rect class="bx nm" x="500.0" y="145.0" width="360.0" height="15.0" rx="2"/>
+<rect class="bx nm" x="500.0" y="162.5" width="360.0" height="15.0" rx="2"/>
+<text class="sm" x="680.0" y="205.0" text-anchor="middle">一次只算 4096 个 token 的 logits（约 0.8 GB），算完 loss 和梯度就扔</text>
+<text class="sm" x="220.0" y="205.0" text-anchor="middle">算 loss 前，所有 logits 都要在显存里</text>
+</svg></figure>
+<p class="cap">把 token 切成小块，每块单独做"乘输出层 → softmax → 交叉熵 → 梯度"，算完就扔。</p>
+<p>于是可以把"乘输出层、softmax、交叉熵、对输入和输出层权重求梯度"融成一件事，按 token 分块做，任何时候只有一块的 logits 在显存里。按每块 4096 个 token 算，logits 从 6.6 GB 降到约 0.8 GB。开源的 Liger Kernel 和 Apple 的 Cut Cross-Entropy（2024）都实现了这一招。词表越大，它越划算：2026 年的模型词表到了 20 多万（2.06）。</p>
+
+<h3 id="frontier">前沿模型怎么做</h3>
+<ul class="plain">
+  <li><b>DeepSeek-V4</b>：报告说，他们复杂的模型结构如果直接用 PyTorch 写，会变成几百个细碎的算子。他们用 <b>TileLang</b>（一种和 Triton 类似、按块描述计算的语言）写了一套融合 kernel，替换掉绝大多数算子；也用它快速试验新的注意力写法。kernel 越快，CPU 发起 kernel 的固定开销越显眼，他们还专门做了"在 CPU 端生成启动代码"来减少这部分开销，这正是 3.01 说的第三种瓶颈。</li>
+  <li><b>可复现的 kernel</b>：DeepSeek-V4 还要求 kernel"按位确定"，同一个 token 不管放在 batch 的哪个位置、batch 多大，算出来的结果每一位都相同。GPU 上并行求和的顺序会影响浮点舍入，为了做到这一点要放弃一些并行切法。这样预训练、后训练、推理三处的结果才能逐位对齐，方便排查问题。</li>
+  <li><b>Kimi K3</b>：把残差那一路的部分和更新、以及其后的 RMSNorm，融进张量并行的通信（3.09）里一起做，省掉单独的 kernel。</li>
+  <li>现在的大模型训练框架里，RMSNorm、RoPE、SwiGLU、交叉熵基本都有现成的融合版本。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>融合 = 少往返显存。</b>对带宽受限的小运算，这是最有效的加速。</li>
+  <li><b>Triton</b> 让你按"一块数据"写 kernel，不用管线程细节；<code>torch.compile</code> 自动生成的就是它。</li>
+  <li><b>分块交叉熵</b>把最大的一块激活从几个 GB 降到几百 MB，词表越大越划算。</li>
+  <li><b>前沿团队都在自己写融合 kernel</b>，DeepSeek 用 TileLang，并且要求结果逐位可复现。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://triton-lang.org/main/getting-started/tutorials/index.html">Triton 官方教程（向量加法、融合 softmax、矩阵乘、注意力）</a></li><li><a href="https://www.eecs.harvard.edu/~htk/publication/2019-mapl-tillet-kung-cox.pdf">Tillet 等，Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations，2019</a></li><li><a href="https://horace.io/brrr_intro.html">Horace He，Making Deep Learning Go Brrrr From First Principles（融合），2022</a></li><li><a href="https://github.com/linkedin/Liger-Kernel">Liger Kernel：LLM 训练常用的 Triton 融合 kernel</a></li><li><a href="https://arxiv.org/abs/2411.09009">Wijmans 等，Cut Your Losses in Large-Vocabulary Language Models（Cut Cross-Entropy），2024</a></li><li><a href="https://github.com/tile-ai/tilelang">TileLang</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（3.2 节 TileLang、3.3 节可复现 kernel），2026</a></li></ul>
+
+<div class="nextsec"><a href="3.02.html">上一节：3.02 显存账</a> · <a href="3.04.html">下一节：3.04 矩阵乘法</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

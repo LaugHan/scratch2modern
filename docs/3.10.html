@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.10 流水线并行 · scratch2modern</title>
+<meta name="description" content="3.10：流水线并行。按层切到几张卡，微批和气泡，GPipe、1F1B、零气泡，以及 DeepSeek-V3 的 DualPipe。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.10 流水线并行 · scratch2modern">
+<meta property="og:description" content="3.10：流水线并行。按层切到几张卡，微批和气泡，GPipe、1F1B、零气泡，以及 DeepSeek-V3 的 DualPipe。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.10"><ol class="subs" hidden><li><a href="#bubble">气泡</a></li><li><a href="#1f1b">1F1B</a></li><li><a href="#frontier">前沿模型怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.10 流水线并行</h2>
+<div class="summary"><div><span class="k">这一节</span>把层分成几段放在不同的卡上，数据像流水线一样往下传</div><div><span class="k">要点</span>通信小、适合跨机器；代价是气泡；1F1B 把要存的激活限制在 p 份</div></div>
+
+<p>张量并行把一层横着切开，每层都要通信。另一种切法是<b>竖着切</b>：把模型的层分成几段，第 1 段放在卡 0，第 2 段放在卡 1……数据像流水线一样一段段往下传。这叫<b>流水线并行</b>。卡之间只传段与段交界处的激活，通信量小，适合跨机器。这一节没有我们自己的实验。</p>
+
+<h3 id="bubble">气泡</h3>
+<p>问题是依赖关系：卡 1 要等卡 0 算完才能开始，反向又要倒过来等。如果一次只送一批数据，任何时刻只有一张卡在干活，其余都闲着。办法是把一步的 batch 切成很多个<b>微批</b>，一个接一个送进流水线：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 196" role="img" aria-label="GPipe：先做完 8 个微批的前向，再做反向">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="18.0" text-anchor="start" style="font-size:13px">GPipe：先做完 8 个微批的前向，再做反向</text>
+<text class="sm" x="20.0" y="49.0" text-anchor="start">卡 0</text>
+<rect class="bx nm" x="80.0" y="30.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="80.0" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="91.3" y="48.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="103.6" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="115.0" y="48.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="127.3" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="138.6" y="48.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="150.9" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="48.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="174.5" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="185.9" y="48.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="198.2" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="209.5" y="48.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-at" x="221.8" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="233.1" y="48.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-at" x="245.5" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="256.8" y="48.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="481.8" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="505.0" y="48.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-li" x="529.1" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="552.2" y="48.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-li" x="576.4" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="599.5" y="48.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="623.6" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="646.8" y="48.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="670.9" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="694.0" y="48.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="718.2" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="741.3" y="48.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="765.5" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="788.6" y="48.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="812.7" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="835.9" y="48.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="20.0" y="83.0" text-anchor="start">卡 1</text>
+<rect class="bx nm" x="80.0" y="64.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="103.6" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="115.0" y="82.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="127.3" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="138.6" y="82.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="150.9" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="82.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="174.5" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="185.9" y="82.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="198.2" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="209.5" y="82.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="221.8" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="233.1" y="82.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-at" x="245.5" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="256.8" y="82.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-at" x="269.1" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="280.4" y="82.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="434.5" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="457.7" y="82.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-li" x="481.8" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="505.0" y="82.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-li" x="529.1" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="552.2" y="82.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="576.4" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="599.5" y="82.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="623.6" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="646.8" y="82.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="670.9" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="694.0" y="82.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="718.2" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="741.3" y="82.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="765.5" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="788.6" y="82.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="20.0" y="117.0" text-anchor="start">卡 2</text>
+<rect class="bx nm" x="80.0" y="98.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="127.3" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="138.6" y="116.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="150.9" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="116.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="174.5" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="185.9" y="116.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="198.2" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="209.5" y="116.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="221.8" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="233.1" y="116.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="245.5" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="256.8" y="116.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-at" x="269.1" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="280.4" y="116.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-at" x="292.7" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="304.0" y="116.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="387.3" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="410.4" y="116.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-li" x="434.5" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="457.7" y="116.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-li" x="481.8" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="505.0" y="116.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="529.1" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="552.2" y="116.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="576.4" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="599.5" y="116.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="623.6" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="646.8" y="116.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="670.9" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="694.0" y="116.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="718.2" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="741.3" y="116.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="20.0" y="151.0" text-anchor="start">卡 3</text>
+<rect class="bx nm" x="80.0" y="132.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="150.9" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="150.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="174.5" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="185.9" y="150.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="198.2" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="209.5" y="150.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="221.8" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="233.1" y="150.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="245.5" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="256.8" y="150.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="269.1" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="280.4" y="150.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-at" x="292.7" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="304.0" y="150.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-at" x="316.4" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="327.7" y="150.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="340.0" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="363.1" y="150.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-li" x="387.3" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="410.4" y="150.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-li" x="434.5" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="457.7" y="150.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="481.8" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="505.0" y="150.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="529.1" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="552.2" y="150.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="576.4" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="599.5" y="150.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="623.6" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="646.8" y="150.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="670.9" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="694.0" y="150.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="80.0" y="184.0" text-anchor="start">总时长 33 格，空闲（白色）占 27%</text>
+</svg></figure>
+<p class="cap">4 张卡、8 个微批。每一格是一个微批在一段上的前向（红）或反向（蓝），白色是空闲。</p>
+<p class="cap" style="margin-top:-12px;line-height:2"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-at);border:1px solid var(--k-at-s)"></span>前向（数字是第几个微批）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-li);border:1px solid var(--k-li-s)"></span>反向（耗时约是前向的两倍）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-nm);border:1px solid var(--k-nm-s)"></span>空闲：气泡</span></p>
+<p>开头卡 1、2、3 在等前面的结果，中间前向和反向交接时又要等，这些空闲叫<b>气泡</b>。p 个阶段、m 个微批时，气泡大约占 (p − 1) / (m + p − 1)：</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 280" role="img" aria-label="气泡占的比例">
+<line class="grid" x1="56" x2="540" y1="234.0" y2="234.0"/><text class="tick" x="48" y="238.0" text-anchor="end">0</text>
+<line class="grid" x1="56" x2="540" y1="179.0" y2="179.0"/><text class="tick" x="48" y="183.0" text-anchor="end">25</text>
+<line class="grid" x1="56" x2="540" y1="124.0" y2="124.0"/><text class="tick" x="48" y="128.0" text-anchor="end">50</text>
+<line class="grid" x1="56" x2="540" y1="69.0" y2="69.0"/><text class="tick" x="48" y="73.0" text-anchor="end">75</text>
+<line class="grid" x1="56" x2="540" y1="14.0" y2="14.0"/><text class="tick" x="48" y="18.0" text-anchor="end">100</text>
+<text class="tick" x="56.0" y="252" text-anchor="middle">1</text>
+<text class="tick" x="109.8" y="252" text-anchor="middle">8</text>
+<text class="tick" x="171.2" y="252" text-anchor="middle">16</text>
+<text class="tick" x="294.2" y="252" text-anchor="middle">32</text>
+<text class="tick" x="540.0" y="252" text-anchor="middle">64</text>
+<text class="tick" x="298" y="274" text-anchor="middle">一步里切成几个微批</text>
+<text class="tick" x="12" y="124" text-anchor="middle" transform="rotate(-90 12 124)">空闲比例（%）</text>
+<path class="avg" d="M56.0,69.0 L63.7,102.0 L71.4,124.0 L79.0,139.7 L86.7,151.5 L94.4,160.7 L102.1,168.0 L109.8,174.0 L117.5,179.0 L125.1,183.2 L132.8,186.9 L140.5,190.0 L148.2,192.8 L155.9,195.2 L163.6,197.3 L171.2,199.3 L178.9,201.0 L186.6,202.6 L194.3,204.0 L202.0,205.3 L209.7,206.5 L217.3,207.6 L225.0,208.6 L232.7,209.6 L240.4,210.4 L248.1,211.2 L255.7,212.0 L263.4,212.7 L271.1,213.4 L278.8,214.0 L286.5,214.6 L294.2,215.1 L301.8,215.7 L309.5,216.2 L317.2,216.6 L324.9,217.1 L332.6,217.5 L340.3,217.9 L347.9,218.3 L355.6,218.7 L363.3,219.0 L371.0,219.3 L378.7,219.7 L386.3,220.0 L394.0,220.2 L401.7,220.5 L409.4,220.8 L417.1,221.1 L424.8,221.3 L432.4,221.5 L440.1,221.8 L447.8,222.0 L455.5,222.2 L463.2,222.4 L470.9,222.6 L478.5,222.8 L486.2,223.0 L493.9,223.2 L501.6,223.4 L509.3,223.5 L517.0,223.7 L524.6,223.8 L532.3,224.0 L540.0,224.1"/>
+<path class="l2" d="M56.0,41.5 L63.7,62.9 L71.4,80.0 L79.0,94.0 L86.7,105.7 L94.4,115.5 L102.1,124.0 L109.8,131.3 L117.5,137.8 L125.1,143.4 L132.8,148.4 L140.5,152.9 L148.2,157.0 L155.9,160.7 L163.6,164.0 L171.2,167.0 L178.9,169.8 L186.6,172.4 L194.3,174.8 L202.0,177.0 L209.7,179.0 L217.3,180.9 L225.0,182.7 L232.7,184.3 L240.4,185.9 L248.1,187.3 L255.7,188.7 L263.4,190.0 L271.1,191.2 L278.8,192.4 L286.5,193.5 L294.2,194.5 L301.8,195.5 L309.5,196.4 L317.2,197.3 L324.9,198.2 L332.6,199.0 L340.3,199.8 L347.9,200.5 L355.6,201.2 L363.3,201.9 L371.0,202.6 L378.7,203.2 L386.3,203.8 L394.0,204.4 L401.7,204.9 L409.4,205.5 L417.1,206.0 L424.8,206.5 L432.4,207.0 L440.1,207.4 L447.8,207.9 L455.5,208.3 L463.2,208.8 L470.9,209.2 L478.5,209.6 L486.2,209.9 L493.9,210.3 L501.6,210.7 L509.3,211.0 L517.0,211.4 L524.6,211.7 L532.3,212.0 L540.0,212.3"/>
+<path class="s3" d="M56.0,27.8 L63.7,39.9 L71.4,50.7 L79.0,60.3 L86.7,69.0 L94.4,76.9 L102.1,84.0 L109.8,90.5 L117.5,96.5 L125.1,102.0 L132.8,107.1 L140.5,111.8 L148.2,116.1 L155.9,120.2 L163.6,124.0 L171.2,127.5 L178.9,130.9 L186.6,134.0 L194.3,136.9 L202.0,139.7 L209.7,142.3 L217.3,144.8 L225.0,147.2 L232.7,149.4 L240.4,151.5 L248.1,153.5 L255.7,155.4 L263.4,157.3 L271.1,159.0 L278.8,160.7 L286.5,162.3 L294.2,163.8 L301.8,165.2 L309.5,166.7 L317.2,168.0 L324.9,169.3 L332.6,170.5 L340.3,171.7 L347.9,172.9 L355.6,174.0 L363.3,175.1 L371.0,176.1 L378.7,177.1 L386.3,178.1 L394.0,179.0 L401.7,179.9 L409.4,180.8 L417.1,181.6 L424.8,182.4 L432.4,183.2 L440.1,184.0 L447.8,184.7 L455.5,185.5 L463.2,186.2 L470.9,186.9 L478.5,187.5 L486.2,188.2 L493.9,188.8 L501.6,189.4 L509.3,190.0 L517.0,190.6 L524.6,191.1 L532.3,191.7 L540.0,192.2"/>
+<text class="lab" x="548" y="196.2">16 个阶段</text>
+<text class="lab" x="548" y="216.3">8 个阶段</text>
+<text class="lab" x="548" y="231.3">4 个阶段</text>
+</svg></figure>
+<p class="cap">微批越多，气泡越小；阶段越多，要的微批越多。</p>
+<p>微批多也有代价：前向要把每个微批的激活存到它的反向做完，GPipe 的做法要同时存 m 份激活。</p>
+
+<h3 id="1f1b">1F1B</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 196" role="img" aria-label="1F1B：前向和反向交替，存着的激活最多 4 份">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="18.0" text-anchor="start" style="font-size:13px">1F1B：前向和反向交替，存着的激活最多 4 份</text>
+<text class="sm" x="20.0" y="49.0" text-anchor="start">卡 0</text>
+<rect class="bx nm" x="80.0" y="30.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="80.0" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="91.3" y="48.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="103.6" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="115.0" y="48.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="127.3" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="138.6" y="48.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="150.9" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="48.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="316.4" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="339.5" y="48.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="363.6" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="375.0" y="48.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="387.3" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="410.4" y="48.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="434.5" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="445.9" y="48.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="458.2" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="481.3" y="48.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="505.5" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="516.8" y="48.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="529.1" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="552.2" y="48.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="576.4" y="30.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="587.7" y="48.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="600.0" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="623.1" y="48.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="670.9" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="694.0" y="48.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="741.8" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="765.0" y="48.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="812.7" y="30.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="835.9" y="48.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="20.0" y="83.0" text-anchor="start">卡 1</text>
+<rect class="bx nm" x="80.0" y="64.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="103.6" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="115.0" y="82.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="127.3" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="138.6" y="82.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="150.9" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="82.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="269.1" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="292.2" y="82.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="316.4" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="327.7" y="82.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="340.0" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="363.1" y="82.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="387.3" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="398.6" y="82.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="410.9" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="434.0" y="82.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="458.2" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="469.5" y="82.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="481.8" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="505.0" y="82.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="529.1" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="540.4" y="82.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="552.7" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="575.9" y="82.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="600.0" y="64.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="611.3" y="82.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="623.6" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="646.8" y="82.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="694.5" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="717.7" y="82.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="765.5" y="64.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="788.6" y="82.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="20.0" y="117.0" text-anchor="start">卡 2</text>
+<rect class="bx nm" x="80.0" y="98.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="127.3" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="138.6" y="116.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="150.9" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="116.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-li" x="221.8" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="245.0" y="116.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="269.1" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="280.4" y="116.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="292.7" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="315.9" y="116.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="340.0" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="351.3" y="116.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="363.6" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="386.8" y="116.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="410.9" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="422.2" y="116.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="434.5" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="457.7" y="116.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="481.8" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="493.1" y="116.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="505.5" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="528.6" y="116.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="552.7" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="564.0" y="116.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="576.4" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="599.5" y="116.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-at" x="623.6" y="98.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="635.0" y="116.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="647.3" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="670.4" y="116.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="718.2" y="98.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="741.3" y="116.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="20.0" y="151.0" text-anchor="start">卡 3</text>
+<rect class="bx nm" x="80.0" y="132.0" width="780.0" height="26.0" rx="1"/>
+<rect class="k-at" x="150.9" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="162.2" y="150.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-li" x="174.5" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="197.7" y="150.0" text-anchor="middle" style="font-size:10px">1</text>
+<rect class="k-at" x="221.8" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="233.1" y="150.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-li" x="245.5" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="268.6" y="150.0" text-anchor="middle" style="font-size:10px">2</text>
+<rect class="k-at" x="292.7" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="304.0" y="150.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-li" x="316.4" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="339.5" y="150.0" text-anchor="middle" style="font-size:10px">3</text>
+<rect class="k-at" x="363.6" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="375.0" y="150.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-li" x="387.3" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="410.4" y="150.0" text-anchor="middle" style="font-size:10px">4</text>
+<rect class="k-at" x="434.5" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="445.9" y="150.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-li" x="458.2" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="481.3" y="150.0" text-anchor="middle" style="font-size:10px">5</text>
+<rect class="k-at" x="505.5" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="516.8" y="150.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-li" x="529.1" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="552.2" y="150.0" text-anchor="middle" style="font-size:10px">6</text>
+<rect class="k-at" x="576.4" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="587.7" y="150.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-li" x="600.0" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="623.1" y="150.0" text-anchor="middle" style="font-size:10px">7</text>
+<rect class="k-at" x="647.3" y="132.0" width="22.6" height="26.0" rx="1"/>
+<text class="bt" x="658.6" y="150.0" text-anchor="middle" style="font-size:10px">8</text>
+<rect class="k-li" x="670.9" y="132.0" width="46.3" height="26.0" rx="1"/>
+<text class="bt" x="694.0" y="150.0" text-anchor="middle" style="font-size:10px">8</text>
+<text class="sm" x="80.0" y="184.0" text-anchor="start">总时长 33 格，空闲（白色）占 27%</text>
+</svg></figure>
+<p class="cap">同样 4 张卡、8 个微批。总时长和 GPipe 一样，但每张卡最多同时存 4 份激活，而不是 8 份。</p>
+<p><b>1F1B</b>（one forward one backward）让每张卡在流水线填满以后，做一个前向就做一个反向。一个微批的反向做完，它的激活就可以扔了，所以每张卡最多同时存 p 份激活，和微批有多少无关。它是现在流水线并行的默认做法。</p>
+<p>在这之上还有几种继续压缩气泡的办法：</p>
+<ul class="plain">
+  <li><b>交错</b>（interleaved）：每张卡不是负责连续的一段层，而是好几小段（比如卡 0 负责第 1、5、9 层……），流水线更细，气泡更小，代价是通信次数变多。</li>
+  <li><b>零气泡</b>（Qi 等，2023）：把反向拆成"对输入求梯度"和"对权重求梯度"两部分。前者要尽快传给上一张卡，后者不着急，可以挪到原来的气泡里做。</li>
+</ul>
+
+<h3 id="frontier">前沿模型怎么做</h3>
+<ul class="plain">
+  <li><b>DeepSeek-V3 的 DualPipe</b>：16 路流水线并行。它从流水线的两头同时送微批进去，两个方向的前向和反向在中间交错；更重要的是，它把一个前向块和一个反向块配成一对，让一个块的计算和另一个块的专家并行通信（3.12 的 all-to-all）同时进行，报告说流水线和 all-to-all 的通信都能完全藏住。代价是每张卡要存两份参数。DualPipe 还让最浅的层（embedding）和最深的层（输出层）落在同一张卡上，MTP 模块和主模型就能物理上共用它们（3.02）。</li>
+  <li><b>Nemotron 3.5 Lightning</b> 的长上下文阶段用了 2 路流水线并行。</li>
+  <li><b>新的残差结构给流水线添了麻烦</b>：Kimi K3 的 Attention Residuals（2.03）要让每一层看到前面所有层的输出，流水线并行时，前面阶段的输出就要一路传到后面的卡上。报告说这是它主要的额外开销之一，所以实际用的是分块的版本。</li>
+</ul>
+<p>在我们这种卡之间只有 21 GB/s 的机器上，流水线并行反而比张量并行合适：每个微批在每个交界处只传一次激活（2.01 的模型一步约 34 MB），带宽要求低得多。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>流水线并行按层切</b>，只在段与段交界处传激活，通信小，适合跨机器。</li>
+  <li><b>代价是气泡</b>，约 (p − 1) / (m + p − 1)；靠更多微批、1F1B、交错、零气泡来压。</li>
+  <li><b>DeepSeek-V3 的 DualPipe</b> 两头同时送数据，并把专家并行的通信藏在计算后面。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/1811.06965">Huang 等，GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism，2018</a></li><li><a href="https://arxiv.org/abs/2104.04473">Narayanan 等，Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM（1F1B、交错），2021</a></li><li><a href="https://arxiv.org/abs/2401.10241">Qi 等，Zero Bubble Pipeline Parallelism，2023</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（3.2.1 节 DualPipe），2024</a></li><li><a href="https://github.com/deepseek-ai/DualPipe">DeepSeek，DualPipe 开源实现</a></li><li><a href="https://huggingface.co/spaces/nanotron/ultrascale-playbook">Hugging Face，The Ultra-Scale Playbook（流水线并行一章）</a></li></ul>
+
+<div class="nextsec"><a href="3.09.html">上一节：3.09 张量并行</a> · <a href="3.11.html">下一节：3.11 上下文并行</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.03 归一化 · scratch2modern</title>
+<meta name="description" content="2.03：归一化放在哪、放几个、用哪种；以及 QK-Norm、mHC、Attention Residuals 等新做法。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="2.03 归一化 · scratch2modern">
+<meta property="og:description" content="2.03：归一化放在哪、放几个、用哪种；以及 QK-Norm、mHC、Attention Residuals 等新做法。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="2.03"><ol class="subs" hidden><li><a href="#what">两种 norm，三种放法</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#how">我们怎么比</a></li><li><a href="#result">结果</a></li><li><a href="#deep">加深到 16 层：post-norm 不发散，但落后了</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第二章 · 模型结构</div>
+<h2>2.03 归一化</h2>
+<div class="summary"><div><span class="k">这一节</span>norm 放在哪、放几个、用哪种；前沿模型的 QK-Norm 和新的残差结构</div><div><span class="k">结果</span>输出层前的 norm 最关键；16 层时 post-norm 落后 0.05；之后用 Llama 写法，3.555</div></div>
+
+<p>残差上的向量一层层加下去，大小会变。太大或太小，下一层的矩阵乘法、softmax、输出层都会跟着出问题。归一化（norm）就是在某些地方把向量的大小拉回到固定的尺度。这一节回答三件事：norm <b>放在哪</b>，<b>放几个</b>，<b>用哪种</b>。再看现在的大模型在这件事上又往前走了哪些步。</p>
+
+<h3 id="what">两种 norm，三种放法</h3>
+<p><b>LayerNorm</b>（原版 Transformer、GPT-2）：先减去向量各维的均值，再除以标准差，y = (x − mean(x)) / std(x) ⊙ g + b。<b>RMSNorm</b>（Llama 以后的主流）：不减均值，只除以均方根，y = x / rms(x) ⊙ g，rms(x) = √mean(x²)。比 LayerNorm 少一步，也少一个 b。</p>
+<p>g 和 b 是 d 维的<b>可学权重</b>：g 是每一维的缩放，初始化为 1；b 是偏置，初始化为 0。没有它们时，归一化以后每一维的尺度都是固定的。我们从 microgpt 一路下来用的都是没有 g 的版本。</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 720 290" role="img" aria-label="post-norm、pre-norm、sandwich 三种放法">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="130.0" y="20.0" text-anchor="middle">post-norm</text>
+<text class="sm" x="130.0" y="38.0" text-anchor="middle">原版 Transformer（2017）</text>
+<text class="sm" x="130.0" y="64.0" text-anchor="middle">残差 x</text>
+<line class="ln" x1="130.0" y1="72.0" x2="130.0" y2="92.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="80.0" y="92.0" width="100.0" height="34.0" rx="6"/>
+<text class="bt" x="130.0" y="114.0" text-anchor="middle">F</text>
+<path class="ln rs" d="M130,82 H40 V162 H120" marker-end="url(#ah1)"/>
+<line class="ln" x1="130.0" y1="126.0" x2="130.0" y2="153.0" marker-end="url(#ah1)"/>
+<circle class="pl" cx="130.0" cy="162.0" r="9"/><text class="plt" x="130.0" y="167.0" text-anchor="middle">+</text>
+<line class="ln" x1="130.0" y1="171.0" x2="130.0" y2="192.0" marker-end="url(#ah1)"/>
+<rect class="k-nm" x="80.0" y="192.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="130.0" y="212.0" text-anchor="middle">N</text>
+<line class="ln" x1="130.0" y1="222.0" x2="130.0" y2="252.0" marker-end="url(#ah1)"/>
+<text class="sm" x="190.0" y="212.0" text-anchor="start">残差也被 norm</text>
+<text class="sm" x="130.0" y="268.0" text-anchor="middle">x（进入下一个子层）</text>
+<text class="ttl" x="365.0" y="20.0" text-anchor="middle">pre-norm</text>
+<text class="sm" x="365.0" y="38.0" text-anchor="middle">GPT-2 以后的主流</text>
+<text class="sm" x="365.0" y="64.0" text-anchor="middle">残差 x</text>
+<line class="ln" x1="365.0" y1="72.0" x2="365.0" y2="92.0" marker-end="url(#ah1)"/>
+<rect class="k-nm" x="315.0" y="92.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="365.0" y="112.0" text-anchor="middle">N</text>
+<line class="ln" x1="365.0" y1="122.0" x2="365.0" y2="136.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="315.0" y="136.0" width="100.0" height="34.0" rx="6"/>
+<text class="bt" x="365.0" y="158.0" text-anchor="middle">F</text>
+<line class="ln" x1="365.0" y1="170.0" x2="365.0" y2="183.0" marker-end="url(#ah1)"/>
+<path class="ln rs" d="M365,82 H275 V192 H355" marker-end="url(#ah1)"/>
+<circle class="pl" cx="365.0" cy="192.0" r="9"/><text class="plt" x="365.0" y="197.0" text-anchor="middle">+</text>
+<line class="ln" x1="365.0" y1="201.0" x2="365.0" y2="252.0" marker-end="url(#ah1)"/>
+<text class="sm" x="271.0" y="152.0" text-anchor="end">残差直通</text>
+<text class="sm" x="365.0" y="268.0" text-anchor="middle">x（进入下一个子层）</text>
+<text class="ttl" x="600.0" y="20.0" text-anchor="middle">sandwich</text>
+<text class="sm" x="600.0" y="38.0" text-anchor="middle">Gemma 2、3、4</text>
+<text class="sm" x="600.0" y="64.0" text-anchor="middle">残差 x</text>
+<line class="ln" x1="600.0" y1="72.0" x2="600.0" y2="92.0" marker-end="url(#ah1)"/>
+<rect class="k-nm" x="550.0" y="92.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="600.0" y="112.0" text-anchor="middle">N₁</text>
+<line class="ln" x1="600.0" y1="122.0" x2="600.0" y2="136.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="550.0" y="136.0" width="100.0" height="34.0" rx="6"/>
+<text class="bt" x="600.0" y="158.0" text-anchor="middle">F</text>
+<line class="ln" x1="600.0" y1="170.0" x2="600.0" y2="182.0" marker-end="url(#ah1)"/>
+<rect class="k-nm" x="550.0" y="182.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="600.0" y="202.0" text-anchor="middle">N₂</text>
+<line class="ln" x1="600.0" y1="212.0" x2="600.0" y2="225.0" marker-end="url(#ah1)"/>
+<path class="ln rs" d="M600,82 H510 V234 H590" marker-end="url(#ah1)"/>
+<circle class="pl" cx="600.0" cy="234.0" r="9"/><text class="plt" x="600.0" y="239.0" text-anchor="middle">+</text>
+<line class="ln" x1="600.0" y1="243.0" x2="600.0" y2="252.0" marker-end="url(#ah1)"/>
+<text class="sm" x="506.0" y="152.0" text-anchor="end">残差直通</text>
+<text class="sm" x="600.0" y="268.0" text-anchor="middle">x（进入下一个子层）</text>
+</svg></figure>
+<p class="cap">F 是子层（注意力或 MLP），N 是 norm，虚线是残差。区别在于残差本身经不经过 norm。</p>
+<p><b>post-norm</b> 先加再 norm，残差每过一个子层都被整体缩放一次。<b>pre-norm</b> 只 norm 子层的输入，残差从第一层直通到最后一层，中间不经过任何 norm，所以最后要单独加一个 norm 再送进输出层。<b>sandwich</b> 在 pre-norm 的基础上，把子层的输出也 norm 一次。</p>
+<p><b>为什么后来都改用 pre-norm。</b>post-norm 里，梯度沿残差往回传，每过一层就要穿过一个 norm，被乘上一个约 1/√(1 + r²) 的因子（r 是子层输出的大小），层越多，底层拿到的梯度越小。Liu 等人（2020）把这叫"放大效应"：post-norm 的输出高度依赖最上面几层，层一深就容易发散。Xiong 等人（2020）还算过，初始化时 post-norm 靠近输出那几层的梯度很大，必须靠 warmup 慢慢起步。pre-norm 总有一条不经过任何 norm 的直通路径，梯度不会逐层缩小。</p>
+<p><b>pre-norm 的代价</b>：每层往残差里加一点，残差越来越大，越往后，每层加进来的东西相对越小。sandwich 把每个子层的输出也 norm 一次，就是为了缓和这一点。</p>
+
+<h3 id="frontier">现在的大模型怎么做</h3>
+<p><b>底子已经统一：pre-norm、带 g 的 RMSNorm、输出层前一个 norm。</b>Llama、Qwen、DeepSeek、Kimi、GLM、MiniMax 都是这样。在这个底子上，2024 到 2026 年又加了几样东西：</p>
+<p><b>1. QK-Norm：给注意力打分也上一道 norm。</b>注意力分数是 q·k，q 和 k 的长度不受任何约束，训练中有可能越长越大，分数一大，softmax 就只剩一个位置，梯度消失，loss 突然跳高。QK-Norm 在做点积之前把每个头的 q、k 各自归一化，分数的上限就被固定住了。</p>
+<figure style="margin:0" class="small-fig"><svg class="arch" viewBox="0 0 620 200" role="img" aria-label="QK-Norm：q、k 先各自归一化，再做点积">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="bx nm" x="20.0" y="20.0" width="90.0" height="32.0" rx="6"/>
+<text class="bt" x="65.0" y="41.0" text-anchor="middle">x</text>
+<line class="ln" x1="110.0" y1="36.0" x2="150.0" y2="86.0" marker-end="url(#ah2)"/>
+<rect class="bx" x="150.0" y="70.0" width="70.0" height="32.0" rx="6"/>
+<text class="bt" x="185.0" y="91.0" text-anchor="middle" style="font-size:14px">W_q</text>
+<line class="ln" x1="220.0" y1="86.0" x2="250.0" y2="86.0" marker-end="url(#ah2)"/>
+<rect class="k-nm" x="250.0" y="70.0" width="110.0" height="32.0" rx="6"/>
+<text class="bt" x="305.0" y="91.0" text-anchor="middle" style="font-size:14px">RMSNorm</text>
+<line class="ln" x1="360.0" y1="86.0" x2="390.0" y2="86.0" marker-end="url(#ah2)"/>
+<rect class="bx nm" x="390.0" y="70.0" width="70.0" height="32.0" rx="6"/>
+<text class="bt" x="425.0" y="91.0" text-anchor="middle" style="font-size:14px">RoPE</text>
+<line class="ln" x1="460.0" y1="86.0" x2="500.0" y2="108.0" marker-end="url(#ah2)"/>
+<line class="ln" x1="110.0" y1="36.0" x2="150.0" y2="136.0" marker-end="url(#ah2)"/>
+<rect class="bx" x="150.0" y="120.0" width="70.0" height="32.0" rx="6"/>
+<text class="bt" x="185.0" y="141.0" text-anchor="middle" style="font-size:14px">W_k</text>
+<line class="ln" x1="220.0" y1="136.0" x2="250.0" y2="136.0" marker-end="url(#ah2)"/>
+<rect class="k-nm" x="250.0" y="120.0" width="110.0" height="32.0" rx="6"/>
+<text class="bt" x="305.0" y="141.0" text-anchor="middle" style="font-size:14px">RMSNorm</text>
+<line class="ln" x1="360.0" y1="136.0" x2="390.0" y2="136.0" marker-end="url(#ah2)"/>
+<rect class="bx nm" x="390.0" y="120.0" width="70.0" height="32.0" rx="6"/>
+<text class="bt" x="425.0" y="141.0" text-anchor="middle" style="font-size:14px">RoPE</text>
+<line class="ln" x1="460.0" y1="136.0" x2="500.0" y2="108.0" marker-end="url(#ah2)"/>
+<rect class="k-at" x="500.0" y="88.0" width="100.0" height="40.0" rx="6"/>
+<text class="bt" x="550.0" y="113.0" text-anchor="middle" style="font-size:14px">q · k / √d</text>
+<text class="sm" x="305.0" y="182.0" text-anchor="middle">每个头单独归一化，带可学的缩放；分数的上限被固定住</text>
+</svg></figure>
+<p class="cap">QK-Norm 的位置：投影之后、RoPE 之前，每个头单独做。</p>
+<ul class="plain">
+  <li><b>用它的</b>：Qwen3、Qwen3-Next 和 Qwen3.5（用的是"零中心"的 RMSNorm，权重以 1 + g 的形式参与）、Gemma 3 和 Gemma 4、MiniMax M2.5 和 M3、OLMo 2。</li>
+  <li><b>DeepSeek-V4</b> 对每个头的 q 和压缩后的 KV 做 RMSNorm，报告明确说这避免了注意力打分爆炸，因此不再需要 QK-Clip。</li>
+  <li><b>QK-Clip</b> 是 Kimi K2 的做法（1.12 提过）：K2 用 MLA，k 不是直接存下来的，不方便归一化，于是改成在打分超过阈值时直接把 q、k 的权重缩小。</li>
+  <li>也有反例：Cohere 的 Tiny Aya（2026 年 2 月）去掉了 QK-Norm，开发者的解释是它"可能影响长上下文的表现"。</li>
+</ul>
+<p><b>2. 更多的 norm：sandwich 还在用。</b>Gemma 4 的报告写的是"pre-norm 和 post-norm 都有"，也就是每个子层前后各一个，一个 block 里 4 个 norm。Arcee 的 Trinity Large（2026 年 1 月）也是这种放法，并把子层后那个 norm 的 g 初始化为 1/√层数，让每层一开始往残差里加得很少。</p>
+<p><b>3. 输出 logit 的上限。</b>Gemma 4 和 Mistral Large 4 都在输出层后加了 softcap：logit ← 30 · tanh(logit / 30)，让输出分数平滑地封顶在 ±30。</p>
+<p><b>4. 残差这条路本身也在变。</b>前面三种放法都默认残差就是一个 d 维向量，每层往上加。2026 年有两个模型改了这个前提：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 330" role="img" aria-label="残差这条路本身也在变：mHC 和 Attention Residuals">
+<defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="210.0" y="20.0" text-anchor="middle">DeepSeek-V4：mHC（4 条残差）</text>
+<line class="ln" x1="80.0" y1="40.0" x2="80.0" y2="290.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="140.0" y1="40.0" x2="140.0" y2="290.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="200.0" y1="40.0" x2="200.0" y2="290.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="260.0" y1="40.0" x2="260.0" y2="290.0" marker-end="url(#ah3)"/>
+<rect class="k-mem" x="50.0" y="70.0" width="240.0" height="30.0" rx="6"/>
+<text class="bt" x="170.0" y="90.0" text-anchor="middle" style="font-size:13px">B：4×4 混合（双随机矩阵）</text>
+<rect class="bx nm" x="300.0" y="120.0" width="110.0" height="34.0" rx="6"/>
+<text class="bt" x="355.0" y="142.0" text-anchor="middle" style="font-size:13px">A：合成 1 条</text>
+<rect class="k-at" x="300.0" y="175.0" width="110.0" height="34.0" rx="6"/>
+<text class="bt" x="355.0" y="197.0" text-anchor="middle" style="font-size:13px">层 F（d 维）</text>
+<rect class="bx nm" x="300.0" y="230.0" width="110.0" height="34.0" rx="6"/>
+<text class="bt" x="355.0" y="252.0" text-anchor="middle" style="font-size:13px">C：分回 4 条</text>
+<line class="ln" x1="355.0" y1="154.0" x2="355.0" y2="175.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="355.0" y1="209.0" x2="355.0" y2="230.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="80.0" y1="112.0" x2="300.0" y2="137.0"/>
+<line class="ln" x1="300.0" y1="247.0" x2="82.0" y2="272.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="140.0" y1="112.0" x2="300.0" y2="137.0"/>
+<line class="ln" x1="300.0" y1="247.0" x2="142.0" y2="272.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="200.0" y1="112.0" x2="300.0" y2="137.0"/>
+<line class="ln" x1="300.0" y1="247.0" x2="202.0" y2="272.0" marker-end="url(#ah3)"/>
+<line class="ln" x1="260.0" y1="112.0" x2="300.0" y2="137.0"/>
+<line class="ln" x1="300.0" y1="247.0" x2="262.0" y2="272.0" marker-end="url(#ah3)"/>
+<text class="sm" x="170.0" y="315.0" text-anchor="middle">残差宽度 4d，但层本身仍然只处理 d 维</text>
+<text class="ttl" x="690.0" y="20.0" text-anchor="middle">Kimi K3：Attention Residuals</text>
+<rect class="bx nm" x="520.0" y="270.0" width="120.0" height="30.0" rx="6"/>
+<text class="bt" x="580.0" y="290.0" text-anchor="middle" style="font-size:13px">embedding</text>
+<rect class="bx nm" x="520.0" y="225.0" width="120.0" height="30.0" rx="6"/>
+<text class="bt" x="580.0" y="245.0" text-anchor="middle" style="font-size:13px">第 1 层输出</text>
+<rect class="bx nm" x="520.0" y="180.0" width="120.0" height="30.0" rx="6"/>
+<text class="bt" x="580.0" y="200.0" text-anchor="middle" style="font-size:13px">第 2 层输出</text>
+<rect class="bx nm" x="520.0" y="135.0" width="120.0" height="30.0" rx="6"/>
+<text class="bt" x="580.0" y="155.0" text-anchor="middle" style="font-size:13px">第 3 层输出</text>
+<rect class="k-at" x="740.0" y="80.0" width="130.0" height="36.0" rx="6"/>
+<text class="bt" x="805.0" y="103.0" text-anchor="middle" style="font-size:13px">第 l 层的输入</text>
+<path class="ln" d="M640,285 C700,285 700,98 740,98"/>
+<path class="ln" d="M640,240 C700,240 700,98 740,98"/>
+<path class="ln" d="M640,195 C700,195 700,98 740,98"/>
+<path class="acc" d="M640,150 C700,150 700,98 740,98"/>
+<text class="sm" x="805.0" y="135.0" text-anchor="middle">用一个可学的向量</text>
+<text class="sm" x="805.0" y="152.0" text-anchor="middle">对前面所有层的输出</text>
+<text class="sm" x="805.0" y="169.0" text-anchor="middle">做注意力，按内容挑</text>
+<text class="sm" x="690.0" y="315.0" text-anchor="middle">普通残差是把前面各层的输出等权相加</text>
+</svg></figure>
+<p class="cap">左：DeepSeek-V4 的 mHC，残差拓宽成 4 条，层前用 A 合成一条，层后用 C 分回去，4 条之间用 B 混合。右：Kimi K3 的 Attention Residuals，每层用注意力从前面所有层的输出里挑。</p>
+<ul class="plain">
+  <li><b>DeepSeek-V4 的 mHC</b>（流形约束的超连接）。残差从 d 维拓宽成 4 × d，相当于 4 条并行的残差；每层的输入是 4 条按权重加起来，输出再按权重分回 4 条，4 条之间还要用一个 4×4 的矩阵 B 互相混合。普通的超连接（Hyper-Connections，2025）叠深了会数值不稳，mHC 把 B 限制成"双随机矩阵"（每个元素非负，每行、每列加起来都是 1），这样 B 不会把信号放大，叠多少层都稳定；具体是用 20 次 Sinkhorn 迭代把任意矩阵投影过去。层本身仍然只处理 d 维，额外的计算很少。</li>
+  <li><b>Kimi K3 的 Attention Residuals</b>。普通残差把前面所有层的输出等权地加在一起。AttnRes 把"在时间上做注意力"的思路搬到深度上：每一层有一个可学的查询向量，对 embedding 和前面各层的输出做 softmax 注意力，按内容决定从哪一层取多少。实际实现是分块的（配置里块大小是 12）。</li>
+</ul>
+<p>这两项在我们 8 层的小模型上都没有做实验。</p>
+
+<h3 id="how">我们怎么比</h3>
+<p>设定和 2.02 的 RoPE 相同：8 层、宽 512、上下文 1024、训练 16384 步，各跑一次。基线就是 2.02 的 RoPE（3.650）：pre-norm，没有 g，embedding 之后有一个 norm，输出层前没有。分三组，每组从基线出发只改一处：</p>
+<ul class="plain">
+  <li><b>A. 放在哪</b>：post、sandwich，以及三种放法各自去掉 warmup。sandwich 按 Gemma 2 的原样，带输出层前的 norm。</li>
+  <li><b>B. 放几个</b>：输出层前加 norm；去掉 embedding 之后的 norm。</li>
+  <li><b>C. 用哪种</b>：RMSNorm 加 g；LayerNorm；LayerNorm 加 g 和 b。</li>
+</ul>
+<p>然后把三处一起改成 <b>Llama 写法</b>（带 g 的 RMSNorm、输出层前有 norm、embedding 之后没有），最后加深到 16 层、不 warmup，把 post-norm 的问题制造出来。另外量了每层残差的大小和注意力打分的最大值，看 norm 要管的那些量到底是什么样。</p>
+
+<h3 id="result">结果</h3>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 356" role="img" aria-label="各写法的 val loss">
+<line class="grid" x1="190.0" x2="190.0" y1="10" y2="316"/><text class="tick" x="190.0" y="332" text-anchor="middle">3.5</text>
+<line class="grid" x1="287.5" x2="287.5" y1="10" y2="316"/><text class="tick" x="287.5" y="332" text-anchor="middle">3.55</text>
+<line class="grid" x1="385.0" x2="385.0" y1="10" y2="316"/><text class="tick" x="385.0" y="332" text-anchor="middle">3.6</text>
+<line class="grid" x1="482.5" x2="482.5" y1="10" y2="316"/><text class="tick" x="482.5" y="332" text-anchor="middle">3.65</text>
+<line class="grid" x1="580.0" x2="580.0" y1="10" y2="316"/><text class="tick" x="580.0" y="332" text-anchor="middle">3.7</text>
+<text class="lab" x="180" y="32" text-anchor="end">基线（pre，无 g）</text>
+<rect class="bar1" x="190" y="16" width="292.5" height="22" rx="3"/>
+<text class="val" x="490.5" y="32">3.650</text>
+<text class="lab" x="180" y="66" text-anchor="end">post</text>
+<rect class="bar1" x="190" y="50" width="159.9" height="22" rx="3"/>
+<text class="val" x="357.9" y="66">3.582</text>
+<text class="lab" x="180" y="100" text-anchor="end">sandwich</text>
+<rect class="bar1" x="190" y="84" width="118.9" height="22" rx="3"/>
+<text class="val" x="316.9" y="100">3.561</text>
+<text class="lab" x="180" y="134" text-anchor="end">输出层前加 norm</text>
+<rect class="bar1" x="190" y="118" width="159.9" height="22" rx="3"/>
+<text class="val" x="357.9" y="134">3.582</text>
+<text class="lab" x="180" y="168" text-anchor="end">去掉 embedding 后的 norm</text>
+<rect class="bar1" x="190" y="152" width="280.8" height="22" rx="3"/>
+<text class="val" x="478.8" y="168">3.644</text>
+<text class="lab" x="180" y="202" text-anchor="end">RMSNorm + g</text>
+<rect class="bar1" x="190" y="186" width="206.7" height="22" rx="3"/>
+<text class="val" x="404.7" y="202">3.606</text>
+<text class="lab" x="180" y="236" text-anchor="end">LayerNorm</text>
+<rect class="bar1" x="190" y="220" width="286.6" height="22" rx="3"/>
+<text class="val" x="484.6" y="236">3.647</text>
+<text class="lab" x="180" y="270" text-anchor="end">LayerNorm + g、b</text>
+<rect class="bar1" x="190" y="254" width="200.9" height="22" rx="3"/>
+<text class="val" x="398.9" y="270">3.603</text>
+<text class="lab" x="180" y="304" text-anchor="end">Llama 写法</text>
+<rect class="bar2" x="190" y="288" width="107.3" height="22" rx="3"/>
+<text class="val" x="305.3" y="304">3.555</text>
+</svg></figure>
+<p class="cap">各跑一次，16384 步后的 val loss。</p>
+<p><b>最大的一项：输出层前的 norm。</b>A 组里 post 比 pre 好 0.068，看起来像"post-norm 更好"。但 post-norm 每个 block 的最后一步是 N(x + F(x))，送进输出层的东西天然 norm 过，而基线的 pre 没有。只给 pre 加上输出层前的 norm，也是 3.582，和 post 一样。<b>A 组的差距几乎全部来自这一个 norm，三种放法本身在 8 层时差不多。</b></p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 360" role="img" aria-label="每层残差的大小">
+<line class="grid" x1="56" x2="540" y1="314.0" y2="314.0"/><text class="tick" x="48" y="318.0" text-anchor="end">0</text>
+<line class="grid" x1="56" x2="540" y1="271.1" y2="271.1"/><text class="tick" x="48" y="275.1" text-anchor="end">1</text>
+<line class="grid" x1="56" x2="540" y1="228.3" y2="228.3"/><text class="tick" x="48" y="232.3" text-anchor="end">2</text>
+<line class="grid" x1="56" x2="540" y1="185.4" y2="185.4"/><text class="tick" x="48" y="189.4" text-anchor="end">3</text>
+<line class="grid" x1="56" x2="540" y1="142.6" y2="142.6"/><text class="tick" x="48" y="146.6" text-anchor="end">4</text>
+<line class="grid" x1="56" x2="540" y1="99.7" y2="99.7"/><text class="tick" x="48" y="103.7" text-anchor="end">5</text>
+<line class="grid" x1="56" x2="540" y1="56.9" y2="56.9"/><text class="tick" x="48" y="60.9" text-anchor="end">6</text>
+<line class="grid" x1="56" x2="540" y1="14.0" y2="14.0"/><text class="tick" x="48" y="18.0" text-anchor="end">7</text>
+<text class="tick" x="56.0" y="332" text-anchor="middle">0</text>
+<text class="tick" x="116.5" y="332" text-anchor="middle">1</text>
+<text class="tick" x="177.0" y="332" text-anchor="middle">2</text>
+<text class="tick" x="237.5" y="332" text-anchor="middle">3</text>
+<text class="tick" x="298.0" y="332" text-anchor="middle">4</text>
+<text class="tick" x="358.5" y="332" text-anchor="middle">5</text>
+<text class="tick" x="419.0" y="332" text-anchor="middle">6</text>
+<text class="tick" x="479.5" y="332" text-anchor="middle">7</text>
+<text class="tick" x="540.0" y="332" text-anchor="middle">8</text>
+<text class="tick" x="298" y="354" text-anchor="middle">第几层（0 是进第一个 block 之前）</text>
+<text class="tick" x="12" y="164" text-anchor="middle" transform="rotate(-90 12 164)">残差的 RMS</text>
+<path class="avg" d="M56.0,271.1 L116.5,276.1 L177.0,275.2 L237.5,275.5 L298.0,275.6 L358.5,274.9 L419.0,278.1 L479.5,284.4 L540.0,297.0"/>
+<path class="l2" d="M56.0,271.1 L116.5,271.8 L177.0,270.9 L237.5,269.2 L298.0,266.8 L358.5,264.9 L419.0,260.3 L479.5,252.0 L540.0,31.8"/>
+<path class="s3" d="M56.0,307.5 L116.5,306.9 L177.0,306.4 L237.5,305.8 L298.0,305.1 L358.5,304.1 L419.0,302.6 L479.5,301.5 L540.0,301.9"/>
+<path class="s1" d="M56.0,290.3 L116.5,287.0 L177.0,283.6 L237.5,280.4 L298.0,276.2 L358.5,270.0 L419.0,261.1 L479.5,249.5 L540.0,224.6"/>
+<text class="lab" x="548" y="35.8">加输出层前的 norm</text>
+<text class="lab" x="548" y="228.6">Llama 写法</text>
+<text class="lab" x="548" y="301.0">pre（基线）</text>
+<text class="lab" x="548" y="316.0">RMSNorm + g</text>
+</svg></figure>
+<p class="cap">每层残差的均方根，第 0 层是进第一个 block 之前。</p>
+<p>看残差的大小就明白这个 norm 改变了什么。没有它（黑线），前 6 层残差一直在 0.9 左右，最后两层被压到 0.40：送进输出层的向量有多大，只能靠最后几个 block 自己去调。有了它（虚线），最后一层反而把残差放大到 6.6，大小不用管了，最后一层可以随便写。我们的猜测是，没有这个 norm 等于占用了最后几层的一部分能力，这一点没有单独验证。</p>
+<ul class="plain">
+  <li><b>可学的 g 好了 0.045</b>（3.650 → 3.606）。block 里那些 g 的输出都送进后面的线性层，g 可以并进 W 里，从能表示什么来看是多余的；embedding 之后那个 g 不一样，它决定了残差一开始有多大。加了 g 以后残差整体变小到 0.15 到 0.3。</li>
+  <li><b>减不减均值没有区别</b>：LayerNorm 3.647、RMSNorm 3.650；带权重时 3.603、3.606。主流换成 RMSNorm，省掉一步计算，效果不受影响。</li>
+  <li><b>embedding 之后的 norm 可有可无</b>：去掉是 3.644。Llama 也没有它。</li>
+  <li><b>warmup 也可有可无</b>：三种放法去掉 warmup，最终 loss 和有 warmup 一样（pre 3.647、post 3.582、sandwich 3.558），8 层的 post-norm 不需要 warmup。可能的原因是我们用 Muon 训练所有矩阵，每一步的更新大小固定，和梯度有多大无关，post-norm "梯度太小、太大"的问题对它影响不大。这一点也没有单独验证。</li>
+  <li><b>Llama 写法 3.555</b>，比基线好 0.095，和 sandwich（3.561）差不多，少两个 norm。</li>
+</ul>
+
+<h3 id="deep">加深到 16 层：post-norm 不发散，但落后了</h3>
+<p>8 层时 post 和"pre 加输出层前的 norm"打平，说不出为什么要选 pre-norm。所以把层数加到 16、去掉 warmup，这是理论上 post-norm 最容易出问题的条件，两边只差 norm 放在哪。</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 360" role="img" aria-label="16 层、不 warmup：pre 和 post">
+<line class="grid" x1="56" x2="540" y1="314.0" y2="314.0"/><text class="tick" x="48" y="318.0" text-anchor="end">3.4</text>
+<line class="grid" x1="56" x2="540" y1="264.0" y2="264.0"/><text class="tick" x="48" y="268.0" text-anchor="end">3.6</text>
+<line class="grid" x1="56" x2="540" y1="214.0" y2="214.0"/><text class="tick" x="48" y="218.0" text-anchor="end">3.8</text>
+<line class="grid" x1="56" x2="540" y1="164.0" y2="164.0"/><text class="tick" x="48" y="168.0" text-anchor="end">4</text>
+<line class="grid" x1="56" x2="540" y1="114.0" y2="114.0"/><text class="tick" x="48" y="118.0" text-anchor="end">4.2</text>
+<line class="grid" x1="56" x2="540" y1="64.0" y2="64.0"/><text class="tick" x="48" y="68.0" text-anchor="end">4.4</text>
+<line class="grid" x1="56" x2="540" y1="14.0" y2="14.0"/><text class="tick" x="48" y="18.0" text-anchor="end">4.6</text>
+<text class="tick" x="56.0" y="332" text-anchor="middle">0</text>
+<text class="tick" x="177.0" y="332" text-anchor="middle">4096</text>
+<text class="tick" x="298.0" y="332" text-anchor="middle">8192</text>
+<text class="tick" x="419.0" y="332" text-anchor="middle">12288</text>
+<text class="tick" x="540.0" y="332" text-anchor="middle">16384</text>
+<text class="tick" x="298" y="354" text-anchor="middle">训练步数</text>
+<text class="tick" x="12" y="164" text-anchor="middle" transform="rotate(-90 12 164)">val loss</text>
+<path class="avg" d="M56.0,14.0 L63.6,14.0 L71.1,14.0 L78.7,34.5 L86.2,70.1 L93.8,92.6 L101.4,109.0 L108.9,120.1 L116.5,130.6 L124.1,137.0 L131.6,143.1 L139.2,149.6 L146.8,153.8 L154.3,157.9 L161.9,162.5 L169.4,165.5 L177.0,167.7 L184.6,172.0 L192.1,174.5 L199.7,176.2 L207.2,178.0 L214.8,179.0 L222.4,181.1 L229.9,183.0 L237.5,185.2 L245.1,185.0 L252.6,186.2 L260.2,188.4 L267.8,190.3 L275.3,191.8 L282.9,191.6 L290.4,194.1 L298.0,194.2 L305.6,194.1 L313.1,195.8 L320.7,197.1 L328.2,196.5 L335.8,198.3 L343.4,199.0 L350.9,200.1 L358.5,200.4 L366.1,201.1 L373.6,202.2 L381.2,203.3 L388.8,203.2 L396.3,204.4 L403.9,204.4 L411.4,204.7 L419.0,205.7 L426.6,205.4 L434.1,206.2 L441.7,205.9 L449.2,209.9 L456.8,217.0 L464.4,223.0 L471.9,228.9 L479.5,235.5 L487.1,242.7 L494.6,249.9 L502.2,257.0 L509.8,264.9 L517.3,273.6 L524.9,281.4 L532.4,289.3 L540.0,294.0"/>
+<path class="l2" d="M56.0,14.0 L63.6,14.0 L71.1,14.0 L78.7,19.6 L86.2,54.1 L93.8,74.5 L101.4,90.7 L108.9,103.7 L116.5,112.9 L124.1,119.8 L131.6,126.2 L139.2,132.6 L146.8,138.4 L154.3,142.5 L161.9,146.2 L169.4,151.0 L177.0,151.6 L184.6,156.8 L192.1,160.2 L199.7,160.7 L207.2,165.1 L214.8,165.7 L222.4,167.3 L229.9,169.2 L237.5,172.4 L245.1,170.8 L252.6,173.8 L260.2,174.7 L267.8,177.3 L275.3,178.8 L282.9,178.6 L290.4,180.7 L298.0,181.7 L305.6,181.4 L313.1,181.6 L320.7,183.7 L328.2,185.2 L335.8,186.0 L343.4,187.0 L350.9,187.7 L358.5,188.8 L366.1,189.5 L373.6,190.6 L381.2,191.2 L388.8,190.5 L396.3,191.3 L403.9,190.8 L411.4,192.5 L419.0,193.0 L426.6,194.8 L434.1,194.2 L441.7,194.8 L449.2,199.4 L456.8,205.8 L464.4,213.2 L471.9,220.4 L479.5,227.2 L487.1,234.5 L494.6,241.8 L502.2,249.5 L509.8,257.1 L517.3,264.5 L524.9,271.2 L532.4,278.0 L540.0,282.0"/>
+<text class="lab" x="548" y="286.0">post</text>
+<text class="lab" x="548" y="301.0">pre（Llama 写法）</text>
+</svg></figure>
+<p class="cap">16 层、不 warmup。黑线 pre（Llama 写法），虚线 post。</p>
+<ul class="plain">
+  <li><b>post-norm 没有训坏</b>，从头到尾正常下降。</li>
+  <li><b>但它从 1000 步起就落后，最终 3.528 对 3.480，差 0.048。</b>8 层打平，16 层落后，符合"层越深，post-norm 越吃亏"的方向，只是吃亏的形式是变差，而不是发散。</li>
+  <li>pre 的残差从 0.6 平滑地涨到 3.0，正是理论说的"逐层变大"；post 的残差每层都被拉回 1 左右。</li>
+</ul>
+<p>所以选 pre-norm 的理由是：<b>层一深，post-norm 就落后</b>，而不是它训不动。顺带一提，16 层比 8 层好了 0.075，训练时间从约 3600 秒变成约 5300 秒。</p>
+<p><b>注意力打分没有失控。</b>所有模型每层注意力打分的最大值大多在 10 到 25 之间，只有 16 层 post-norm 的一层到了 41。所以 QK-Norm 在我们的规模和学习率下没有要解决的问题，这一节没有比它。大模型需要它，是因为训练久、学习率和规模都大得多，loss 突然跳高的代价也高得多。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>最大的一项是输出层前的 norm</b>（0.068）。post-norm 在 8 层时看起来更好，其实是因为它自带这个 norm。</li>
+  <li><b>可学的 g 有用</b>（0.045）；<b>LayerNorm 和 RMSNorm 一样</b>；<b>embedding 之后的 norm、warmup 都可有可无</b>。</li>
+  <li><b>16 层时 post-norm 比 pre-norm 差 0.05</b>，这是选 pre-norm 的理由。</li>
+  <li><b>和大模型一致</b>：主流都是 pre-norm + 带 g 的 RMSNorm + 输出层前的 norm。它们另外加的 QK-Norm、更多的 norm、logit 上限，管的都是大规模长时间训练里的数值稳定；DeepSeek-V4 和 Kimi K3 则开始改残差这条路本身。</li>
+  <li><b>之后各节用 Llama 写法</b>，val loss 3.555。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2002.04745">Xiong 等，On Layer Normalization in the Transformer Architecture，2020</a></li><li><a href="https://arxiv.org/abs/2004.08249">Liu 等，Understanding the Difficulty of Training Transformers（放大效应），2020</a></li><li><a href="https://arxiv.org/abs/1910.07467">Zhang、Sennrich，Root Mean Square Layer Normalization，2019</a></li><li><a href="https://arxiv.org/abs/2010.04245">Henry 等，Query-Key Normalization for Transformers，2020</a></li><li><a href="https://arxiv.org/abs/2409.19606">Zhu 等，Hyper-Connections，2024</a></li><li><a href="https://arxiv.org/abs/2512.24880">Xie 等，mHC: Manifold-Constrained Hyper-Connections，2025</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（2.2 节 mHC；Query and Key-Value Entry Normalization），2026</a></li><li><a href="https://github.com/MoonshotAI/Kimi-K3/blob/main/k3_tech_report.pdf">Kimi Team，Kimi K3 技术报告（2.2 节 Attention Residuals），2026</a></li><li><a href="https://arxiv.org/abs/2607.02770">Gemma Team，Gemma 4 技术报告，2026</a></li><li><a href="https://magazine.sebastianraschka.com/p/a-dream-of-spring-for-open-weight">Raschka，A Dream of Spring for Open-Weight LLMs（Trinity、Tiny Aya 的归一化），2026</a></li><li><a href="https://github.com/LaugHan/scratch2modern/tree/main/src/ch2/2.03_norm">本节代码：src/ch2/2.03_norm</a></li></ul>
+
+<div class="nextsec"><a href="2.02.html">上一节：2.02 位置编码</a> · <a href="2.04.html">下一节：2.04 MLP</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

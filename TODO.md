@@ -17,4 +17,4 @@
 
 ## infra
 
-- [ ] fp8 分块缩放"快不快"：用 Triton 写分块缩放的 fp8 矩阵乘法（每累加 128 个数乘一次缩放因子，fp32 累加），以及融合的量化 kernel，和 bf16、逐张量 fp8 比速度。先确认 DeepGEMM 能不能在 Ada 上用。
+- [ ] fp8 分块缩放"快不快"：用 Triton 写分块缩放的 fp8 矩阵乘法（每累加 128 个数乘一次缩放因子，fp32 累加），以及融合的量化 kernel，和 bf16、逐张量 fp8 比速度。DeepGEMM 只支持 SM90（Hopper）和 SM100（Blackwell），Ada 是 SM89，用不了（见其 README），所以要自己用 Triton 写。

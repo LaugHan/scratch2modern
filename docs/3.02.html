@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.02 显存账 · scratch2modern</title>
+<meta name="description" content="3.02：训练时显存里装了什么、各占多少，以及重算、梯度累积、卸载等省显存的办法。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.02 显存账 · scratch2modern">
+<meta property="og:description" content="3.02：训练时显存里装了什么、各占多少，以及重算、梯度累积、卸载等省显存的办法。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.02"><ol class="subs" hidden><li><a href="#what">训练时显存里装了什么</a></li><li><a href="#ours">我们的模型：大头不在参数</a></li><li><a href="#act">激活有多大</a></li><li><a href="#how">省激活的办法</a></li><li><a href="#frontier">前沿模型怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.02 显存账</h2>
+<div class="summary"><div><span class="k">这一节</span>参数、梯度、优化器状态、激活各占多少显存；怎么省</div><div><span class="k">要点</span>混合精度 Adam 每个参数 16 字节；激活往往最大；选择性重算性价比最高</div></div>
+
+<p>3.01 讲了显存有多快，这一节讲显存有多大、装了什么。训练时最常见的报错就是"显存不够"（out of memory），而模型参数本身往往只占很小一部分。这一节没有我们自己的实验，用到的数是 2.01 已经测过的。</p>
+
+<h3 id="what">训练时显存里装了什么</h3>
+<ol class="plain">
+  <li><b>参数</b>：模型本身。</li>
+  <li><b>梯度</b>：反向传播算出来的，和参数一样大。</li>
+  <li><b>优化器状态</b>：Adam 每个参数要记 m 和 v 两个数（1.06）；Muon 只记一个动量。混合精度训练还常常另存一份 fp32 的"主参数"，因为 bf16 的精度不够做很小的更新（1.08）。</li>
+  <li><b>激活</b>：前向时每一层的中间结果。反向算梯度要用到它们，所以前向时不能丢，要一直存到反向用完为止。</li>
+  <li><b>临时空间和碎片</b>：kernel 运行时要的工作区，以及显存反复申请、释放留下的空洞。</li>
+</ol>
+<p>前三项只和参数量有关，最后的激活和 batch、上下文长度、层数、宽度都成正比。经典的混合精度 Adam 是每个参数 16 字节：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 150" role="img" aria-label="70 亿参数的模型，只算参数相关的状态就要 112 GB">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="k-at" x="20.0" y="20.0" width="100.3" height="44.0" rx="6"/>
+<text class="bt" x="70.2" y="39.0" text-anchor="middle" style="font-size:13px">bf16 参数</text>
+<text class="bs" x="70.2" y="55.0" text-anchor="middle">14 GB</text>
+<rect class="k-li" x="120.3" y="20.0" width="100.3" height="44.0" rx="6"/>
+<text class="bt" x="170.5" y="39.0" text-anchor="middle" style="font-size:13px">bf16 梯度</text>
+<text class="bs" x="170.5" y="55.0" text-anchor="middle">14 GB</text>
+<rect class="k-ff" x="220.7" y="20.0" width="200.7" height="44.0" rx="6"/>
+<text class="bt" x="321.0" y="39.0" text-anchor="middle" style="font-size:13px">fp32 主参数</text>
+<text class="bs" x="321.0" y="55.0" text-anchor="middle">28 GB</text>
+<rect class="k-mo" x="421.3" y="20.0" width="200.7" height="44.0" rx="6"/>
+<text class="bt" x="521.7" y="39.0" text-anchor="middle" style="font-size:13px">Adam 的 m</text>
+<text class="bs" x="521.7" y="55.0" text-anchor="middle">28 GB</text>
+<rect class="k-mem" x="622.0" y="20.0" width="200.7" height="44.0" rx="6"/>
+<text class="bt" x="722.3" y="39.0" text-anchor="middle" style="font-size:13px">Adam 的 v</text>
+<text class="bs" x="722.3" y="55.0" text-anchor="middle">28 GB</text>
+<line class="acc" x1="593.3" y1="10.0" x2="593.3" y2="80.0"/>
+<text class="nt" x="599.3" y="92.0" text-anchor="start" style="font-size:13px">H100 的 80 GB</text>
+<text class="sm" x="20.0" y="130.0" text-anchor="start">每个参数 2 + 2 + 4 + 4 + 4 = 16 字节。还没算激活，就已经放不下了。</text>
+</svg></figure>
+<p class="cap">按"bf16 参数和梯度 + fp32 主参数 + fp32 的 Adam 状态"算。这是 ZeRO 论文里的标准账。</p>
+<p>一个 70 亿参数的模型，光这一项就要 112 GB，比一张 H100 的 80 GB 还多。这就是为什么稍大一点的模型都要把这些状态切开分到多张卡上（3.08 的 ZeRO 和 FSDP）。</p>
+
+<h3 id="ours">我们的模型：大头不在参数</h3>
+<p>拿 2.01 的基线算一下（参数用 fp32 存，前向用 bf16 混合精度）：7720 万个参数，参数、梯度、Muon 的动量、embedding 和输出层的 Adam 状态加起来约 <b>1.1 GB</b>。可是 2.01 实测的显存峰值是 <b>26.2 GB</b>。剩下的 25 GB 几乎都是激活，而其中最大的一块是输出层算出来的 logits：</p>
+<ul class="plain">
+  <li>一步有 32 × 1024 = 32768 个 token，每个 token 对 50304 个词各出一个分数，一共约 16.5 亿个数；</li>
+  <li>bf16 存一份是 3.3 GB，转成 fp32 算交叉熵又是 6.6 GB，反向时它的梯度还要再来一份。</li>
+</ul>
+<p>这是我们按代码估算的，没有逐项测。词表大、模型窄的小模型都会这样；到了大模型，激活的大头才回到 Transformer 层里。3.03 会讲怎么把这一块"分块算"，不用一次把 16 亿个数都存下来。</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 280" role="img" aria-label="一步训练里显存的变化（示意）">
+<line class="grid" x1="56" x2="640" y1="234.0" y2="234.0"/><text class="tick" x="48" y="238.0" text-anchor="end">0</text>
+<line class="grid" x1="56" x2="640" y1="191.7" y2="191.7"/><text class="tick" x="48" y="195.7" text-anchor="end">5</text>
+<line class="grid" x1="56" x2="640" y1="149.4" y2="149.4"/><text class="tick" x="48" y="153.4" text-anchor="end">10</text>
+<line class="grid" x1="56" x2="640" y1="107.1" y2="107.1"/><text class="tick" x="48" y="111.1" text-anchor="end">15</text>
+<line class="grid" x1="56" x2="640" y1="64.8" y2="64.8"/><text class="tick" x="48" y="68.8" text-anchor="end">20</text>
+<line class="grid" x1="56" x2="640" y1="22.5" y2="22.5"/><text class="tick" x="48" y="26.5" text-anchor="end">25</text>
+<text class="tick" x="56.0" y="252" text-anchor="middle">开始</text>
+<text class="tick" x="331.8" y="252" text-anchor="middle">输出层</text>
+<text class="tick" x="607.6" y="252" text-anchor="middle">反向结束</text>
+<text class="tick" x="348" y="274" text-anchor="middle">前向：一层层存下激活 → 输出层 → 反向：一层层用掉、释放</text>
+<text class="tick" x="12" y="124" text-anchor="middle" transform="rotate(-90 12 124)">显存（GB，示意）</text>
+<path class="avg" d="M56.0,224.7 L88.4,211.2 L120.9,197.6 L153.3,184.1 L185.8,170.5 L218.2,157.0 L250.7,143.5 L283.1,129.9 L315.6,116.4 L331.8,40.2 L348.0,40.2 L348.0,116.4 L380.4,129.9 L412.9,143.5 L445.3,157.0 L477.8,170.5 L510.2,184.1 L542.7,197.6 L575.1,211.2 L607.6,224.7"/>
+</svg></figure>
+<p class="cap">示意：前向时每过一层，存下的激活就多一份；输出层的 logits 是一个尖峰；反向时一层层用掉、释放。峰值出现在前向刚结束、反向刚开始的时候。</p>
+
+<h3 id="act">激活有多大</h3>
+<p>NVIDIA 的 Korthikanti 等（2022）给出过一个常用的估算：一层 Transformer、序列长 s、batch b、宽度 h、注意力头数 a，用 16 位精度存激活，不重算时大约要 <b>s·b·h·(34 + 5·a·s / h)</b> 字节。括号里的 34 来自各个线性层、norm、激活函数的输入输出；5·a·s/h 来自注意力打分那个 s × s 的矩阵。用了 FlashAttention（3.05）以后，s × s 的矩阵不再存下来，后一项基本消失。</p>
+<p>代进去一个中等的例子：s = 8192、b = 1、h = 8192（Llama 3 70B 的宽度），一层约 34 × 8192 × 8192 字节 ≈ 2.3 GB，80 层就是 180 GB。只要上下文长一点、batch 大一点，激活就是最大的一块。</p>
+
+<h3 id="how">省激活的办法</h3>
+<p><b>1. 重算（activation checkpointing）</b>：前向时不存全部中间结果，只存一部分，反向需要的时候再重新算一遍。</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 210" role="img" aria-label="激活重算：只存每层的输入，反向时重新算一遍这一层">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="30.0" text-anchor="start" style="font-size:13px">不重算：每层里所有中间结果都存着</text>
+<rect class="k-at" x="20.0" y="42.0" width="26.0" height="40.0" rx="3"/>
+<rect class="k-li" x="52.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="86.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="120.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="165.0" y="42.0" width="26.0" height="40.0" rx="3"/>
+<rect class="k-li" x="197.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="231.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="265.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="310.0" y="42.0" width="26.0" height="40.0" rx="3"/>
+<rect class="k-li" x="342.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="376.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="410.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="455.0" y="42.0" width="26.0" height="40.0" rx="3"/>
+<rect class="k-li" x="487.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="521.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="555.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="600.0" y="42.0" width="26.0" height="40.0" rx="3"/>
+<rect class="k-li" x="632.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="666.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="700.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="745.0" y="42.0" width="26.0" height="40.0" rx="3"/>
+<rect class="k-li" x="777.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="811.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-li" x="845.0" y="42.0" width="28.0" height="40.0" rx="3"/>
+<text class="sm" x="20.0" y="102.0" text-anchor="start">每层存 4 份</text>
+<text class="nt" x="20.0" y="122.0" text-anchor="start" style="font-size:13px">重算：只存每层的输入（红色），层内的中间结果反向时再算</text>
+<rect class="k-at" x="20.0" y="134.0" width="26.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="52.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="86.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="120.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="165.0" y="134.0" width="26.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="197.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="231.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="265.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="310.0" y="134.0" width="26.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="342.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="376.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="410.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="455.0" y="134.0" width="26.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="487.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="521.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="555.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="600.0" y="134.0" width="26.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="632.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="666.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="700.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="k-at" x="745.0" y="134.0" width="26.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="777.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="811.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<rect class="bx nm" x="845.0" y="134.0" width="28.0" height="40.0" rx="3"/>
+<text class="sm" x="20.0" y="194.0" text-anchor="start">每层存 1 份，反向时多做一次这一层的前向（约多 1/3 的计算）</text>
+</svg></figure>
+<p class="cap">示意：每层只存输入，代价是反向时每层多做一次前向。</p>
+<p class="cap" style="margin-top:-12px;line-height:2"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-at);border:1px solid var(--k-at-s)"></span>层的输入</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-li);border:1px solid var(--k-li-s)"></span>层内的中间结果（存着）</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-nm);border:1px solid var(--k-nm-s)"></span>层内的中间结果（不存，反向时重算）</span></p>
+<p>全部重算要多花约三分之一的计算（反向本来是前向的两倍，现在多了一次前向）。更划算的是<b>选择性重算</b>：只重算那些"占显存多、算得快"的部分，比如 norm、激活函数、注意力打分这些强度低的运算（3.01），它们重算几乎不花时间，存下来却很占地方。</p>
+<p><b>2. 梯度累积</b>：一步要的 batch 太大，就拆成几个小 batch 依次算，梯度加起来再更新一次。激活只和小 batch 一样大，代价是每个小 batch 的矩阵变小、GPU 用得没那么满。</p>
+<p><b>3. 卸载（offload）</b>：把暂时用不到的东西挪到 CPU 内存。PCIe 只有约 32 GB/s，只适合挪不着急用的东西。</p>
+<p><b>4. 更低的精度</b>：激活用 fp8 存（3.06），优化器状态用 bf16 或 8 位存。</p>
+<p><b>5. 切开分到多张卡</b>：参数、梯度、优化器状态按卡切分（3.08），激活按序列或按张量切分（3.09、3.11）。</p>
+
+<h3 id="frontier">前沿模型怎么做</h3>
+<ul class="plain">
+  <li><b>DeepSeek-V3</b>：反向时重算所有 RMSNorm 和 MLA 的上投影，它们算得快、存起来占地方；MoE 里 SwiGLU 的输入用 FP8 存，输出反向时重算；用来评估的参数滑动平均（EMA）放在 CPU 内存里异步更新；MTP 模块和主模型共用 embedding 和输出层，并通过流水线的安排让它们落在同一张卡上，物理上只存一份。</li>
+  <li><b>DeepSeek-V4</b>：觉得"按整个模块决定存还是重算"太粗，自己实现了按单个张量标注的重算：写前向时标出哪些张量要重算，框架自动找出重算它需要的最小子图，插到反向里。</li>
+  <li><b>Muon 本身就省显存</b>：每个参数只要一个动量，比 Adam 少一半。DeepSeek-V4、Kimi 系列都用 Muon 训练大部分参数（2.01）。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>显存 = 参数 + 梯度 + 优化器状态 + 激活 + 临时空间。</b>混合精度的 Adam 每个参数 16 字节，70 亿参数就放不进一张 H100。</li>
+  <li><b>激活往往是最大的一块</b>，随 batch、上下文、层数、宽度增长；我们的小模型里最大的是输出层的 logits。</li>
+  <li><b>省激活靠重算、梯度累积、卸载、低精度和切分。</b>选择性重算性价比最高：重算强度低的运算几乎不花时间。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/1910.02054">Rajbhandari 等，ZeRO: Memory Optimizations Toward Training Trillion Parameter Models（16 字节的账），2019</a></li><li><a href="https://arxiv.org/abs/2205.05198">Korthikanti 等，Reducing Activation Recomputation in Large Transformer Models（激活估算、选择性重算），2022</a></li><li><a href="https://arxiv.org/abs/1604.06174">Chen 等，Training Deep Nets with Sublinear Memory Cost（重算），2016</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（3.2.3 节省显存），2024</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（3.4.4 节按张量重算），2026</a></li><li><a href="https://pytorch.org/blog/understanding-gpu-memory-1/">PyTorch，Understanding GPU Memory（显存快照工具）</a></li></ul>
+
+<div class="nextsec"><a href="3.01.html">上一节：3.01 测量</a> · <a href="3.03.html">下一节：3.03 融合 kernel</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

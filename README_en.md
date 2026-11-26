@@ -56,7 +56,11 @@ Train time and val bpb are the results after each section's change, taken from t
 
 ### Chapter 2: Architecture
 
-A larger model on more diverse data (8 layers, width 512, 77M params, FineWeb-Edu, context 1024), comparing architectural improvements. The baseline is done.
+A larger model on more diverse data (8 layers, width 512, 77M params, FineWeb-Edu, context 1024), comparing architectural improvements. 2.01–2.06 have experiments; the 2.07 MoE runs are in progress; 2.08–2.11 cover the remaining parts of frontier models (local and linear attention, long context, multi-token prediction) and a recap.
+
+### Chapter 3: Infra
+
+How GPUs work and how training and inference use them: memory, kernels, FlashAttention, low precision, data / ZeRO / tensor / pipeline / context / expert parallelism, clusters, and serving. 3.01–3.16 are written (in Chinese); experiments to follow.
 
 ## Quick start
 
@@ -101,9 +105,9 @@ docs/                   # the website
 
 ## Roadmap
 
-- **Chapter 2, Architecture**: positional encoding, normalization, MLP, attention, MoE — adding the parts of modern models one by one.
-- **Chapter 3, Post-training**: turning a model that only continues text into one that follows instructions.
-- **Infra**: what to do when one GPU can't hold or finish the job.
+- **Chapter 2, Architecture**: the 2.07 MoE experiments.
+- **Chapter 3, Infra**: experiments on our 4 GPUs (data / pipeline parallelism, blockwise fp8 matmul in Triton).
+- **Chapter 4, Post-training**: turning a model that only continues text into one that follows instructions.
 
 ## Acknowledgements
 

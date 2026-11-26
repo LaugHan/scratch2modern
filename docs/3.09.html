@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.09 张量并行 · scratch2modern</title>
+<meta name="description" content="3.09：张量并行和序列并行。把一层的矩阵乘切到几张卡上，Megatron 的切法，以及它为什么只适合 NVLink 范围内。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.09 张量并行 · scratch2modern">
+<meta property="og:description" content="3.09：张量并行和序列并行。把一层的矩阵乘切到几张卡上，Megatron 的切法，以及它为什么只适合 NVLink 范围内。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.09"><ol class="subs" hidden><li><a href="#split">把一个矩阵乘切开</a></li><li><a href="#sp">序列并行</a></li><li><a href="#cost">代价：每层都要通信</a></li><li><a href="#frontier">前沿模型怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.09 张量并行</h2>
+<div class="summary"><div><span class="k">这一节</span>把一层本身切开，几张卡合算同一个矩阵乘</div><div><span class="k">要点</span>MLP、注意力各一次 all-reduce；每层都通信，只能放在 NVLink 范围内；我们的机器上不划算</div></div>
+
+<p>3.07、3.08 都是"每张卡算不同的数据"。可如果一层大到一张卡算不过来、放不下，就得把<b>一层本身</b>切开，几张卡合力算同一个矩阵乘。这就是<b>张量并行</b>。最常用的做法来自 NVIDIA 的 Megatron-LM（2019）。这一节没有我们自己的实验。</p>
+
+<h3 id="split">把一个矩阵乘切开</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 250" role="img" aria-label="矩阵乘的两种切法">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="220.0" y="20.0" text-anchor="middle">按列切：每张卡算输出的一部分列</text>
+<text class="ttl" x="680.0" y="20.0" text-anchor="middle">按行切：每张卡算一个部分和</text>
+<rect class="bx nm" x="20.0" y="60.0" width="90.0" height="90.0" rx="6"/>
+<text class="bt" x="65.0" y="110.0" text-anchor="middle" style="font-size:14px">X</text>
+<text class="nt" x="122.0" y="110.0" text-anchor="middle" style="font-size:18px">×</text>
+<rect class="k-at" x="140.0" y="60.0" width="44.0" height="90.0" rx="6"/>
+<text class="bt" x="162.0" y="110.0" text-anchor="middle" style="font-size:13px">W1</text>
+<rect class="k-li" x="186.0" y="60.0" width="44.0" height="90.0" rx="6"/>
+<text class="bt" x="208.0" y="110.0" text-anchor="middle" style="font-size:13px">W2</text>
+<text class="nt" x="248.0" y="110.0" text-anchor="middle" style="font-size:18px">=</text>
+<rect class="k-at" x="268.0" y="60.0" width="44.0" height="90.0" rx="6"/>
+<text class="bt" x="290.0" y="110.0" text-anchor="middle" style="font-size:13px">Y1</text>
+<rect class="k-li" x="314.0" y="60.0" width="44.0" height="90.0" rx="6"/>
+<text class="bt" x="336.0" y="110.0" text-anchor="middle" style="font-size:13px">Y2</text>
+<text class="sm" x="220.0" y="180.0" text-anchor="middle">卡 1 存 W1、算 Y1，卡 2 存 W2、算 Y2；</text>
+<text class="sm" x="220.0" y="198.0" text-anchor="middle">输入 X 两边都要有，输出各拿一半，不用通信</text>
+<rect class="k-at" x="470.0" y="60.0" width="44.0" height="90.0" rx="6"/>
+<text class="bt" x="492.0" y="110.0" text-anchor="middle" style="font-size:13px">X1</text>
+<rect class="k-li" x="516.0" y="60.0" width="44.0" height="90.0" rx="6"/>
+<text class="bt" x="538.0" y="110.0" text-anchor="middle" style="font-size:13px">X2</text>
+<text class="nt" x="572.0" y="110.0" text-anchor="middle" style="font-size:18px">×</text>
+<rect class="k-at" x="590.0" y="60.0" width="90.0" height="44.0" rx="6"/>
+<text class="bt" x="635.0" y="87.0" text-anchor="middle" style="font-size:13px">W1</text>
+<rect class="k-li" x="590.0" y="106.0" width="90.0" height="44.0" rx="6"/>
+<text class="bt" x="635.0" y="133.0" text-anchor="middle" style="font-size:13px">W2</text>
+<text class="nt" x="694.0" y="110.0" text-anchor="middle" style="font-size:18px">=</text>
+<rect class="k-at" x="712.0" y="60.0" width="70.0" height="90.0" rx="6"/>
+<text class="bt" x="747.0" y="110.0" text-anchor="middle" style="font-size:12px">X1W1</text>
+<text class="nt" x="796.0" y="110.0" text-anchor="middle" style="font-size:18px">+</text>
+<rect class="k-li" x="810.0" y="60.0" width="70.0" height="90.0" rx="6"/>
+<text class="bt" x="845.0" y="110.0" text-anchor="middle" style="font-size:12px">X2W2</text>
+<text class="sm" x="680.0" y="180.0" text-anchor="middle">每张卡用自己那一半输入算出一个部分和，</text>
+<text class="sm" x="680.0" y="198.0" text-anchor="middle">要一次 all-reduce 把部分和加起来</text>
+</svg></figure>
+<p class="cap">Y = X·W 的两种切法。</p>
+<ul class="plain">
+  <li><b>按列切</b>：W 按列分给各张卡，每张卡算出输出的一部分列。不用通信，但每张卡都要有完整的输入 X。</li>
+  <li><b>按行切</b>：W 按行分，输入 X 也按列分，每张卡算出一个"部分和"，最后用 all-reduce 加起来才是完整的输出。</li>
+</ul>
+<p>Megatron 的巧妙之处在于<b>把两种切法接起来</b>：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 270" role="img" aria-label="Megatron 的 MLP：先按列切，再按行切，中间不通信">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="30.0" y="60.0" text-anchor="start" style="font-size:13px">卡 1</text>
+<rect class="bx nm" x="80.0" y="30.0" width="100.0" height="60.0" rx="6"/>
+<text class="bt" x="130.0" y="65.0" text-anchor="middle" style="font-size:12px">X（完整）</text>
+<line class="ln" x1="180.0" y1="60.0" x2="220.0" y2="60.0" marker-end="url(#ah2)"/>
+<rect class="k-at" x="220.0" y="30.0" width="160.0" height="60.0" rx="6"/>
+<text class="bt" x="300.0" y="65.0" text-anchor="middle" style="font-size:12px">W1、W3 的一半列</text>
+<line class="ln" x1="380.0" y1="60.0" x2="420.0" y2="60.0" marker-end="url(#ah2)"/>
+<rect class="k-at" x="420.0" y="30.0" width="120.0" height="60.0" rx="6"/>
+<text class="bt" x="480.0" y="65.0" text-anchor="middle" style="font-size:12px">SwiGLU（本地）</text>
+<line class="ln" x1="540.0" y1="60.0" x2="580.0" y2="60.0" marker-end="url(#ah2)"/>
+<rect class="k-at" x="580.0" y="30.0" width="140.0" height="60.0" rx="6"/>
+<text class="bt" x="650.0" y="65.0" text-anchor="middle" style="font-size:12px">W2 的一半行</text>
+<line class="ln" x1="720.0" y1="60.0" x2="770.0" y2="110.0" marker-end="url(#ah2)"/>
+<text class="nt" x="30.0" y="160.0" text-anchor="start" style="font-size:13px">卡 2</text>
+<rect class="bx nm" x="80.0" y="130.0" width="100.0" height="60.0" rx="6"/>
+<text class="bt" x="130.0" y="165.0" text-anchor="middle" style="font-size:12px">X（完整）</text>
+<line class="ln" x1="180.0" y1="160.0" x2="220.0" y2="160.0" marker-end="url(#ah2)"/>
+<rect class="k-li" x="220.0" y="130.0" width="160.0" height="60.0" rx="6"/>
+<text class="bt" x="300.0" y="165.0" text-anchor="middle" style="font-size:12px">W1、W3 的一半列</text>
+<line class="ln" x1="380.0" y1="160.0" x2="420.0" y2="160.0" marker-end="url(#ah2)"/>
+<rect class="k-li" x="420.0" y="130.0" width="120.0" height="60.0" rx="6"/>
+<text class="bt" x="480.0" y="165.0" text-anchor="middle" style="font-size:12px">SwiGLU（本地）</text>
+<line class="ln" x1="540.0" y1="160.0" x2="580.0" y2="160.0" marker-end="url(#ah2)"/>
+<rect class="k-li" x="580.0" y="130.0" width="140.0" height="60.0" rx="6"/>
+<text class="bt" x="650.0" y="165.0" text-anchor="middle" style="font-size:12px">W2 的一半行</text>
+<line class="ln" x1="720.0" y1="160.0" x2="770.0" y2="110.0" marker-end="url(#ah2)"/>
+<rect class="k-mem" x="770.0" y="90.0" width="110.0" height="44.0" rx="6"/>
+<text class="bt" x="825.0" y="117.0" text-anchor="middle" style="font-size:13px">all-reduce</text>
+<text class="sm" x="450.0" y="250.0" text-anchor="middle">激活函数是逐元素的，各算各的那一半就行；整个 MLP 前向只在最后通信一次，注意力同理（按头切）</text>
+</svg></figure>
+<p class="cap">两张卡的例子。第一个矩阵按列切，输出正好是按列分好的，直接作为第二个矩阵按行切的输入。</p>
+<ul class="plain">
+  <li><b>MLP</b>：W1（和 SwiGLU 的 W3）按列切，每张卡得到隐藏层的一部分；激活函数是逐元素的，各算各的；W2 按行切，正好接上，最后一次 all-reduce。</li>
+  <li><b>注意力</b>：按头切。每张卡负责几个头的 Q、K、V（相当于按列切），各自做注意力；输出投影按行切，最后一次 all-reduce。头本来就是独立的，切起来最自然。GQA 的 K、V 组数少于卡数时，K、V 要在几张卡上复制。</li>
+</ul>
+<p>所以每层前向要两次 all-reduce（注意力、MLP 各一次），反向再两次。参数、梯度、优化器状态都被切成 1/N，一部分激活也是。</p>
+
+<h3 id="sp">序列并行</h3>
+<p>上面的切法里，注意力和 MLP 之外的部分（norm、残差相加）每张卡还在算完整的一份，激活也是完整的一份。<b>序列并行</b>（Korthikanti 等，2022）把这部分按序列切开：每张卡只负责一段 token 的 norm 和残差。正好 all-reduce = reduce-scatter + all-gather（3.07），把它拆开，中间那段按序列切分的计算就插在两步之间。通信量不变，激活显存却又省了一大块。</p>
+
+<h3 id="cost">代价：每层都要通信</h3>
+<p>张量并行每层都要通信，而且通信的东西是激活（batch × 序列长 × 宽度），前一步没算完后一步就开始不了，很难藏在计算后面。所以它<b>只适合带宽很高的卡之间</b>，一般限制在一台服务器内部用 NVLink 连着的 8 张卡以内。</p>
+<p>拿我们的机器估一下：2.01 的模型，一步 32 × 1024 个 token、宽 512，一次 all-reduce 的激活是 32 × 1024 × 512 × 2 字节 ≈ 34 MB；8 层、前向反向一共 32 次，4 张卡环形 all-reduce 每张卡要发约 1.5 倍，合计约 1.6 GB。按我们实测的 21 GB/s 算要 70 多毫秒，而且基本藏不住；而 4 张卡分摊以后，每张卡的计算只要几十毫秒。<b>在我们这种卡之间没有直连的机器上，张量并行得不偿失</b>，这是 2.01 那样的小模型不需要、也不应该用它的原因。</p>
+<p>反过来，GB200 NVL72 把 72 张卡用 NVLink 连成一个整体，张量并行和 3.12 的专家并行可以开得更宽。Mistral Large 4 的报告就说，他们的设计正是利用了 Blackwell 更大的 NVLink 范围来做更宽的专家并行。</p>
+
+<h3 id="frontier">前沿模型怎么做</h3>
+<ul class="plain">
+  <li><b>DeepSeek-V3 训练时完全不用张量并行</b>：报告说，靠省显存的各种做法（3.02），只用流水线并行、专家并行和 ZeRO-1 就能训练，省掉了"昂贵的张量并行"。</li>
+  <li><b>Nemotron 3.5</b> 的长上下文阶段：Super 用 8 路张量并行、16 路上下文并行（3.11）和 64 路专家并行，在 GB300 上训练。</li>
+  <li><b>推理</b>里张量并行很常用，因为它能直接降低每个 token 的延迟。但 Mistral Large 4 的报告指出一个问题：按头切的时候，K、V 组数少（或者 MLA 只有一份压缩向量），每张卡都得存一份完整的 KV cache，能同时服务的请求数就上不去。他们改用上下文并行，把 KV cache 按序列切开（3.11）。</li>
+  <li><b>Kimi K3</b> 推理时也用序列并行：把张量并行的 all-reduce 拆成 reduce-scatter 和 all-gather，在两步之间按序列切分地算 Attention Residuals（2.03），避免每张卡都存一份完整的中间结果；生成时则把它的一部分计算融进 all-reduce 里（3.03）。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>张量并行</b>把一层的矩阵乘切到几张卡上：先按列切、再按行切，MLP 和注意力各只需一次 all-reduce。</li>
+  <li><b>序列并行</b>把 all-reduce 拆成两步，中间按序列切开算 norm 和残差，省激活。</li>
+  <li><b>每层都要通信，只能放在 NVLink 范围内</b>；我们的机器上不划算。DeepSeek-V3 训练时干脆不用。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/1909.08053">Shoeybi 等，Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism，2019</a></li><li><a href="https://arxiv.org/abs/2205.05198">Korthikanti 等，Reducing Activation Recomputation in Large Transformer Models（序列并行），2022</a></li><li><a href="https://huggingface.co/spaces/nanotron/ultrascale-playbook">Hugging Face，The Ultra-Scale Playbook（张量并行一章）</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（3.2 节训练框架），2024</a></li><li><a href="https://research.nvidia.com/labs/nemotron/files/NVIDIA-Nemotron-3.5-Super-and-Lightning-Technical-Report.pdf">NVIDIA，Nemotron 3.5 Super and Lightning 技术报告（2.4 节），2026</a></li><li><a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf">Mistral AI，Mistral Large 4 技术报告（第 6 节推理），2026</a></li><li><a href="https://github.com/MoonshotAI/Kimi-K3/blob/main/k3_tech_report.pdf">Kimi Team，Kimi K3 技术报告（推理优化），2026</a></li></ul>
+
+<div class="nextsec"><a href="3.08.html">上一节：3.08 ZeRO 与 FSDP</a> · <a href="3.10.html">下一节：3.10 流水线并行</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

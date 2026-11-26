@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.12 专家并行 · scratch2modern</title>
+<meta name="description" content="3.12：专家并行。MoE 的专家分到多张卡上，token 怎么发出去、收回来；带宽、负载不均和通信重叠这三个难点。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.12 专家并行 · scratch2modern">
+<meta property="og:description" content="3.12：专家并行。MoE 的专家分到多张卡上，token 怎么发出去、收回来；带宽、负载不均和通信重叠这三个难点。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.12"><ol class="subs" hidden><li><a href="#what">发出去，算，收回来</a></li><li><a href="#hard">三个难点</a></li><li><a href="#ours">在我们的机器上</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.12 专家并行</h2>
+<div class="summary"><div><span class="k">这一节</span>专家分到很多张卡，每层 MoE 两次 all-to-all</div><div><span class="k">要点</span>限制跨机器、冗余专家、流水重叠；能否藏住通信看"算力 ÷ 带宽 ≤ 2d"</div></div>
+
+<p>2.07 讲了 MoE：总参数很大、每个 token 只用几个专家。前沿模型有几百个专家、上万亿参数，一张卡放不下，只能把专家分到很多张卡上，每张卡放几个。这样每个 token 都要被送到它选中的专家所在的卡上，算完再送回来。这叫<b>专家并行</b>，也是 MoE 在工程上最难的部分。这一节没有我们自己的实验。</p>
+
+<h3 id="what">发出去，算，收回来</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 330" role="img" aria-label="专家并行的一层 MoE：发出去，算，收回来">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="bx nm" x="20.0" y="20.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="120.0" y="42.0" text-anchor="middle" style="font-size:12px">卡 0：自己的 token</text>
+<rect class="k-at" x="32.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="78.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="124.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="170.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="20.0" y="140.0" width="200.0" height="50.0" rx="6"/>
+<text class="bt" x="120.0" y="170.0" text-anchor="middle" style="font-size:13px">专家 1、2</text>
+<rect class="k-at" x="32.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="78.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="124.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="170.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="bx nm" x="20.0" y="270.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="120.0" y="292.0" text-anchor="middle" style="font-size:11px">加权合并，回到原来的位置</text>
+<rect class="bx nm" x="240.0" y="20.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="340.0" y="42.0" text-anchor="middle" style="font-size:12px">卡 1：自己的 token</text>
+<rect class="k-li" x="252.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="298.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="344.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="390.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="240.0" y="140.0" width="200.0" height="50.0" rx="6"/>
+<text class="bt" x="340.0" y="170.0" text-anchor="middle" style="font-size:13px">专家 3、4</text>
+<rect class="k-li" x="252.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="298.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="344.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="390.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="bx nm" x="240.0" y="270.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="340.0" y="292.0" text-anchor="middle" style="font-size:11px">加权合并，回到原来的位置</text>
+<rect class="bx nm" x="460.0" y="20.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="560.0" y="42.0" text-anchor="middle" style="font-size:12px">卡 2：自己的 token</text>
+<rect class="k-ff" x="472.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="518.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="564.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="610.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="460.0" y="140.0" width="200.0" height="50.0" rx="6"/>
+<text class="bt" x="560.0" y="170.0" text-anchor="middle" style="font-size:13px">专家 5、6</text>
+<rect class="k-ff" x="472.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="518.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="564.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="610.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="bx nm" x="460.0" y="270.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="560.0" y="292.0" text-anchor="middle" style="font-size:11px">加权合并，回到原来的位置</text>
+<rect class="bx nm" x="680.0" y="20.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="780.0" y="42.0" text-anchor="middle" style="font-size:12px">卡 3：自己的 token</text>
+<rect class="k-mo" x="692.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="738.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="784.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="830.0" y="64.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-mo" x="680.0" y="140.0" width="200.0" height="50.0" rx="6"/>
+<text class="bt" x="780.0" y="170.0" text-anchor="middle" style="font-size:13px">专家 7、8</text>
+<rect class="k-mo" x="692.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-at" x="738.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-li" x="784.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="k-ff" x="830.0" y="238.0" width="40.0" height="22.0" rx="3"/>
+<rect class="bx nm" x="680.0" y="270.0" width="200.0" height="34.0" rx="6"/>
+<text class="bt" x="780.0" y="292.0" text-anchor="middle" style="font-size:11px">加权合并，回到原来的位置</text>
+<rect class="k-mem" x="20.0" y="100.0" width="860.0" height="28.0" rx="6"/>
+<text class="bt" x="450.0" y="119.0" text-anchor="middle" style="font-size:12px">dispatch：all-to-all，每个 token 发到它被选中的专家所在的卡</text>
+<rect class="k-mem" x="20.0" y="200.0" width="860.0" height="28.0" rx="6"/>
+<text class="bt" x="450.0" y="219.0" text-anchor="middle" style="font-size:12px">combine：all-to-all，专家的输出发回 token 原来的卡</text>
+</svg></figure>
+<p class="cap">4 张卡、8 个专家，每张卡放 2 个。每层 MoE 要做两次 all-to-all（3.07）。</p>
+<ol class="plain">
+  <li><b>dispatch</b>：路由器决定每个 token 去哪几个专家，用一次 all-to-all 把 token 发到对应的卡上。</li>
+  <li><b>专家计算</b>：每张卡把收到的 token 按专家分组，做"分组矩阵乘"（3.04），几个专家一次算完。</li>
+  <li><b>combine</b>：再一次 all-to-all，把专家的输出发回 token 原来的卡，按路由分数加权合并。</li>
+</ol>
+<p>每层 MoE 前向两次 all-to-all，反向再两次，而且每个 token 要发给好几个专家，通信量是"token 数 × 选几个专家 × 宽度"。这就是为什么 2.07 里 LatentMoE 先把 token 压到更小的维度再发：选 16、22 个专家也发得动。</p>
+
+<h3 id="hard">三个难点</h3>
+<p><b>1. 带宽不均匀。</b>一台机器里的 8 张卡之间是 NVLink，机器之间是 InfiniBand，慢好几倍。DeepSeek-V3 当时的集群，NVLink 是 160 GB/s，InfiniBand 是 50 GB/s。他们的办法是<b>限制每个 token 最多去 4 台机器</b>：token 先通过 InfiniBand 发到目标机器上编号相同的那张卡，到了以后再通过 NVLink 转给真正放专家的卡。一个 token 发到一台机器只走一次慢链路，平均在那台机器上能用 3.2 个专家。路由时就考虑这个限制，选专家时先选机器。（DeepSeek-V4 去掉了这个限制，改为重新设计并行方案来维持效率。）</p>
+<p><b>2. 负载不均。</b>2.07 讲过，路由器可能把大量 token 派给少数专家。在专家并行里，这意味着某几张卡要算的 token 远多于其他卡，所有卡都得等它，这叫<b>拖后腿</b>（straggler）。负载均衡在单卡上只是"专家用得均不均匀"的问题，在多卡上直接就是速度问题。</p>
+<ul class="plain">
+  <li>DeepSeek-V3 推理时把最忙的专家多复制几份放到别的卡上（冗余专家），并定期按统计重新安排。</li>
+  <li>Kimi K3 训练时用自己的 MoonEP：每个微批、每一层，按路由器的实际输出临时规划要复制哪些专家，提前把它们的参数取过来，让每张卡收到的 token 数<b>完全相同</b>；反向时再把这些副本的梯度汇总回专家原来的卡。</li>
+</ul>
+<p><b>3. 通信藏不住。</b>dispatch 和 combine 一个在专家计算前、一个在后，直接做的话 GPU 要等两次通信。</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 250" role="img" aria-label="把通信藏在计算里（按 DeepSeek-V4 报告图 5 的思路示意）">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="40.0" text-anchor="start" style="font-size:13px">直接做</text>
+<rect class="k-mem" x="140.0" y="30.0" width="214.0" height="24.0" rx="2"/>
+<text class="bt" x="247.0" y="47.0" text-anchor="middle" style="font-size:11px">dispatch</text>
+<rect class="k-at" x="356.0" y="30.0" width="106.0" height="24.0" rx="2"/>
+<text class="bt" x="409.0" y="47.0" text-anchor="middle" style="font-size:11px">线性层 1</text>
+<rect class="k-at" x="464.0" y="30.0" width="52.0" height="24.0" rx="2"/>
+<text class="bt" x="490.0" y="47.0" text-anchor="middle" style="font-size:11px">激活</text>
+<rect class="k-at" x="518.0" y="30.0" width="106.0" height="24.0" rx="2"/>
+<text class="bt" x="571.0" y="47.0" text-anchor="middle" style="font-size:11px">线性层 2</text>
+<rect class="k-mem" x="626.0" y="30.0" width="214.0" height="24.0" rx="2"/>
+<text class="bt" x="733.0" y="47.0" text-anchor="middle" style="font-size:11px">combine</text>
+<text class="nt" x="20.0" y="150.0" text-anchor="start" style="font-size:13px">分成小块流水</text>
+<rect class="k-mem" x="140.0" y="140.0" width="73.6" height="24.0" rx="2"/>
+<text class="bt" x="176.8" y="157.0" text-anchor="middle" style="font-size:11px">发 1</text>
+<rect class="k-mem" x="215.6" y="140.0" width="73.6" height="24.0" rx="2"/>
+<text class="bt" x="252.4" y="157.0" text-anchor="middle" style="font-size:11px">发 2</text>
+<rect class="k-mem" x="291.2" y="140.0" width="73.6" height="24.0" rx="2"/>
+<text class="bt" x="328.0" y="157.0" text-anchor="middle" style="font-size:11px">发 3</text>
+<rect class="k-at" x="215.6" y="168.0" width="106.0" height="24.0" rx="2"/>
+<text class="bt" x="268.6" y="185.0" text-anchor="middle" style="font-size:11px">算 1</text>
+<rect class="k-at" x="323.6" y="168.0" width="106.0" height="24.0" rx="2"/>
+<text class="bt" x="376.6" y="185.0" text-anchor="middle" style="font-size:11px">算 2</text>
+<rect class="k-at" x="431.6" y="168.0" width="106.0" height="24.0" rx="2"/>
+<text class="bt" x="484.6" y="185.0" text-anchor="middle" style="font-size:11px">算 3</text>
+<rect class="k-li" x="323.6" y="196.0" width="73.6" height="24.0" rx="2"/>
+<text class="bt" x="360.4" y="213.0" text-anchor="middle" style="font-size:11px">收 1</text>
+<rect class="k-li" x="431.6" y="196.0" width="73.6" height="24.0" rx="2"/>
+<text class="bt" x="468.4" y="213.0" text-anchor="middle" style="font-size:11px">收 2</text>
+<rect class="k-li" x="539.6" y="196.0" width="73.6" height="24.0" rx="2"/>
+<text class="bt" x="576.4" y="213.0" text-anchor="middle" style="font-size:11px">收 3</text>
+<text class="sm" x="450.0" y="238.0" text-anchor="middle">一个 token 块发出去以后马上开始算，同时发下一块；只要计算比通信慢，通信几乎全被藏住</text>
+</svg></figure>
+<p class="cap">上：先全部发完再算、算完再全部收。下：把 token 切成小块，发、算、收错开流水。</p>
+<p class="cap" style="margin-top:-12px;line-height:2"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-mem);border:1px solid var(--k-mem-s)"></span>发出去</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-at);border:1px solid var(--k-at-s)"></span>专家计算</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-li);border:1px solid var(--k-li-s)"></span>收回来</span></p>
+<ul class="plain">
+  <li>DeepSeek-V3 用 DualPipe（3.10）让一个微批的计算和另一个微批的通信重叠。</li>
+  <li>DeepSeek-V4 更进一步，把 dispatch、两次线性层、combine 融进一个按小块流水的 kernel 里，报告说理论上快了 1.92 倍。他们测到 MoE 层里通信的总时间比计算短，只要流水起来，计算就是瓶颈，<b>互联带宽低一些也不影响整体速度</b>。</li>
+  <li>报告还给出了一个很实用的估算：每个 token 发到一个专家，要做约 6·h·d 次运算（SwiGLU 的三个矩阵），只要传 3·h 字节（FP8 发出去、BF16 收回来），其中 h 是宽度、d 是专家的隐藏层宽度。通信能完全藏住的条件是"峰值算力 ÷ 带宽 ≤ 2d"，DeepSeek-V4-Pro 是 6144 次运算每字节，也就是<b>每 1 GB/s 的带宽能藏住每秒 6.1 万亿次的计算</b>。超过这个带宽，再加也没有用。</li>
+</ul>
+<p>还有一些工程细节：DeepSeek 开源的 DeepEP 库专门做这两次 all-to-all，发出去时用 FP8 省一半带宽；通信用的 SM 也会抢计算的 SM，DeepSeek-V3 报告说只需 20 个 SM 就能把 InfiniBand 和 NVLink 跑满。</p>
+
+<h3 id="ours">在我们的机器上</h3>
+<p>按上面那个估算：我们这张卡 bf16 峰值约 277 万亿次，卡之间约 21 GB/s，"算力 ÷ 带宽"约 13000，要求专家的隐藏层宽 d 在 6500 以上才藏得住。2.07 的小模型每个专家宽只有几百，在我们的机器上做专家并行，通信会远远大于计算。小模型的 MoE 实验放在一张卡上做是对的。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>专家并行</b>：专家分到多张卡，每层 MoE 两次 all-to-all（发出去、收回来）。</li>
+  <li><b>三个难点</b>：带宽不均匀（限制跨机器，先 IB 再 NVLink）、负载不均（冗余专家、MoonEP 做到完全均衡）、通信藏不住（流水、融合 kernel）。</li>
+  <li><b>能不能藏住看"算力 ÷ 带宽 ≤ 2d"</b>：专家越宽越好藏；带宽超过这个点就不再是瓶颈。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2006.16668">Lepikhin 等，GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding（专家并行），2020</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（3.2.2 节跨机器 all-to-all；3.4 节推理部署），2024</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（3.1 节专家并行里的计算通信重叠、给硬件的建议），2026</a></li><li><a href="https://github.com/deepseek-ai/DeepEP">DeepSeek，DeepEP</a></li><li><a href="https://github.com/MoonshotAI/Kimi-K3/blob/main/k3_tech_report.pdf">Kimi Team，Kimi K3 技术报告（5.2.1 节 MoonEP），2026</a></li><li><a href="https://arxiv.org/abs/2211.15841">Gale 等，MegaBlocks: Efficient Sparse Training with Mixture-of-Experts（分组矩阵乘），2022</a></li></ul>
+
+<div class="nextsec"><a href="3.11.html">上一节：3.11 上下文并行</a> · <a href="3.13.html">下一节：3.13 大集群</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.16 回顾 · scratch2modern</title>
+<meta name="description" content="3.16：第三章回顾。一张卡里面和多张卡两条主线；在我们的 4 张卡上哪些做法划算；硬件怎么反过来塑造模型结构。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.16 回顾 · scratch2modern">
+<meta property="og:description" content="3.16：第三章回顾。一张卡里面和多张卡两条主线；在我们的 4 张卡上哪些做法划算；硬件怎么反过来塑造模型结构。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.16"><ol class="subs" hidden><li><a href="#map">整章的地图</a></li><li><a href="#ours">在我们的 4 张卡上</a></li><li><a href="#codesign">硬件怎么反过来塑造模型</a></li><li><a href="#next">接下来</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.16 回顾</h2>
+<div class="summary"><div><span class="k">这一节</span>串起第三章；我们的 4 张卡上哪些做法划算；硬件和模型怎么互相塑造</div><div><span class="k">要点</span>让数据待在离计算近的地方；把通信藏在计算后面</div></div>
+
+<p>第三章到这里结束。这一节做三件事：把整章串起来；看看在我们自己的 4 张卡上，哪些做法值得用；最后回到第二章，看看硬件是怎么反过来塑造模型结构的。</p>
+
+<h3 id="map">整章的地图</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 300" role="img" aria-label="第三章的地图：从一张卡里面，到几千张卡，再到推理">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="155.0" y="22.0" text-anchor="middle">一张卡里面</text>
+<rect class="k-at" x="20.0" y="36.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="32.0" y="59.0" text-anchor="start" style="font-size:13px">3.01 测量</text>
+<text class="sm" x="278.0" y="59.0" text-anchor="end">SM、warp、存储层级、屋顶线</text>
+<rect class="k-at" x="20.0" y="78.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="32.0" y="101.0" text-anchor="start" style="font-size:13px">3.02 显存账</text>
+<text class="sm" x="278.0" y="101.0" text-anchor="end">参数、梯度、状态、激活</text>
+<rect class="k-at" x="20.0" y="120.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="32.0" y="143.0" text-anchor="start" style="font-size:13px">3.03 融合</text>
+<text class="sm" x="278.0" y="143.0" text-anchor="end">少往返显存</text>
+<rect class="k-at" x="20.0" y="162.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="32.0" y="185.0" text-anchor="start" style="font-size:13px">3.04 矩阵乘</text>
+<text class="sm" x="278.0" y="185.0" text-anchor="end">分块、Tensor Core</text>
+<rect class="k-at" x="20.0" y="204.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="32.0" y="227.0" text-anchor="start" style="font-size:13px">3.05 FlashAttention</text>
+<text class="sm" x="278.0" y="227.0" text-anchor="end">在线 softmax</text>
+<rect class="k-at" x="20.0" y="246.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="32.0" y="269.0" text-anchor="start" style="font-size:13px">3.06 低精度</text>
+<text class="sm" x="278.0" y="269.0" text-anchor="end">缩放、累加</text>
+<line class="ln" x1="294.0" y1="150.0" x2="312.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="ttl" x="450.0" y="22.0" text-anchor="middle">多张卡</text>
+<rect class="k-li" x="315.0" y="36.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="327.0" y="59.0" text-anchor="start" style="font-size:13px">3.07 数据并行</text>
+<text class="sm" x="573.0" y="59.0" text-anchor="end">集合通信</text>
+<rect class="k-li" x="315.0" y="78.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="327.0" y="101.0" text-anchor="start" style="font-size:13px">3.08 ZeRO / FSDP</text>
+<text class="sm" x="573.0" y="101.0" text-anchor="end">切状态</text>
+<rect class="k-li" x="315.0" y="120.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="327.0" y="143.0" text-anchor="start" style="font-size:13px">3.09 张量并行</text>
+<text class="sm" x="573.0" y="143.0" text-anchor="end">切一层</text>
+<rect class="k-li" x="315.0" y="162.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="327.0" y="185.0" text-anchor="start" style="font-size:13px">3.10 流水线并行</text>
+<text class="sm" x="573.0" y="185.0" text-anchor="end">切层</text>
+<rect class="k-li" x="315.0" y="204.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="327.0" y="227.0" text-anchor="start" style="font-size:13px">3.11 上下文并行</text>
+<text class="sm" x="573.0" y="227.0" text-anchor="end">切序列</text>
+<rect class="k-li" x="315.0" y="246.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="327.0" y="269.0" text-anchor="start" style="font-size:13px">3.12 专家并行</text>
+<text class="sm" x="573.0" y="269.0" text-anchor="end">切专家</text>
+<line class="ln" x1="589.0" y1="150.0" x2="607.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="ttl" x="745.0" y="22.0" text-anchor="middle">集群和推理</text>
+<rect class="k-ff" x="610.0" y="36.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="622.0" y="59.0" text-anchor="start" style="font-size:13px">3.13 大集群</text>
+<text class="sm" x="868.0" y="59.0" text-anchor="end">拓扑、故障</text>
+<rect class="k-ff" x="610.0" y="78.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="622.0" y="101.0" text-anchor="start" style="font-size:13px">3.14 推理（上）</text>
+<text class="sm" x="868.0" y="101.0" text-anchor="end">批处理、分页、前缀缓存</text>
+<rect class="k-ff" x="610.0" y="120.0" width="270.0" height="36.0" rx="6"/>
+<text class="nt" x="622.0" y="143.0" text-anchor="start" style="font-size:13px">3.15 推理（下）</text>
+<text class="sm" x="868.0" y="143.0" text-anchor="end">投机解码、分离部署</text>
+</svg></figure>
+<p class="cap">第三章的 15 节。</p>
+<p>整章其实只有两条主线：</p>
+<ol class="plain">
+  <li><b>一张卡里面：让数据待在离计算近的地方。</b>显存带宽是大多数运算的瓶颈（3.01）。融合（3.03）、分块的矩阵乘（3.04）、FlashAttention（3.05）都在做同一件事：数据读进芯片以后尽量多用几次再放回去。低精度（3.06）则是让同样的带宽搬更多的数。</li>
+  <li><b>多张卡：把通信藏在计算后面，通信越频繁越放在越快的连接上。</b>数据并行只在每步同步一次，可以跨整个集群；流水线并行只传交界处的激活，可以跨服务器；张量并行、专家并行通信频繁，要放在 NVLink 范围内（3.13）。每一种并行都在问同一个问题：这次通信能不能被同时进行的计算藏住？3.12 里"算力 ÷ 带宽 ≤ 2d"就是这个问题的一个定量答案。</li>
+</ol>
+<p>推理（3.14、3.15）是这两条主线的又一次应用：生成被带宽卡住，所以要大批量；大批量被 KV cache 的显存限制，所以要管好、省好 KV cache；算力闲着，所以有了投机解码。</p>
+
+<h3 id="ours">在我们的 4 张卡上</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>做法</th><th>在我们的 4 张 RTX 5880 Ada 上</th><th>理由</th></tr></thead><tbody><tr><td>数据并行 / ZeRO-1、2</td><td>划算</td><td>每步只同步一次梯度；2.01 的模型估算通信约占一成，大部分能藏在反向后面（3.07）</td></tr><tr><td>ZeRO-3 / FSDP</td><td>可以，但模型小时没必要</td><td>多一半通信，换显存；7700 万参数的模型一张卡放得下</td></tr><tr><td>流水线并行</td><td>可以</td><td>只在交界处传激活，带宽要求低（3.10）</td></tr><tr><td>张量并行</td><td>不划算</td><td>每层都要通信，卡之间只有约 21 GB/s，通信比计算还长（3.09）</td></tr><tr><td>上下文并行</td><td>只有序列很长时才需要</td><td>Ring Attention 的通信可以和计算重叠（3.11）</td></tr><tr><td>专家并行</td><td>不划算</td><td>要求专家宽 6500 以上才藏得住通信，我们的专家只有几百宽（3.12）</td></tr><tr><td>fp8 矩阵乘</td><td>硬件支持</td><td>Ada 有 fp8 Tensor Core；DeepGEMM 不支持 Ada，要自己用 Triton 写（3.06，待做）</td></tr></tbody></table></div>
+<p>我们的机器有一个很少见的特点：4 张卡之间没有直连，要经过 CPU 中转，只有约 21 GB/s。这在第三章里反复出现，它恰好把"通信代价"放大到了肉眼可见的程度，正适合做实验验证上面这些判断。这些实验还没有做，做完会补到对应的节里。</p>
+
+<h3 id="codesign">硬件怎么反过来塑造模型</h3>
+<p>回头看第二章，很多结构上的选择其实是硬件的约束推出来的：</p>
+<ul class="plain">
+  <li><b>省 KV cache 的一切努力</b>（2.05 的 GQA、MLA、K = V、跨层共用，2.08 的压缩和线性注意力）：因为生成被显存带宽卡住（3.14），KV cache 的大小直接决定了一张卡能服务多少人。</li>
+  <li><b>MLA 要"吸收"、要很多头</b>（2.05）：因为只有每读一个数做足够多的运算，才能越过屋顶线的拐点（3.01）。</li>
+  <li><b>线性注意力要"分块"训练</b>（2.08）：因为 GPU 喜欢大块的矩阵乘，一个个 token 递推用不满 Tensor Core（3.04）。</li>
+  <li><b>LatentMoE 先压缩再发给专家</b>（2.07）：因为专家并行的 all-to-all 量太大（3.12）。</li>
+  <li><b>给 SwiGLU 加上限</b>（2.04）：因为 fp8、fp4 的范围很窄，离群值会毁掉缩放（3.06）。DeepSeek-V4 甚至建议把 SwiGLU 换成不需要指数和除法的激活，好让矩阵乘的流水线不被打断。</li>
+  <li><b>层数往回收</b>（2.06）：因为生成时每一步都要顺序走完所有层，层数直接决定延迟。</li>
+  <li><b>哈希路由、冗余专家</b>（2.07、3.12）：因为专家的负载不均会让几百张卡等最慢的那张。</li>
+</ul>
+<p>反过来，模型也在塑造硬件：Blackwell 加上了 MX 格式和 fp4，NVLink 的范围从 8 张卡扩大到 72 张；DeepSeek-V4 的报告专门有一节"给硬件厂商的建议"，讨论算力和带宽的平衡点、功耗余量、跨卡信号的延迟。前沿的模型结构，越来越是和硬件一起设计出来的。</p>
+
+<h3 id="next">接下来</h3>
+<p>第一章讲怎么训练，第二章讲模型长什么样，第三章讲它们怎么跑在硬件上。到这里我们得到的仍然是一个"只会续写"的模型。第四章会讲后训练：怎么让它听懂指令、学会推理和使用工具。</p>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2412.19437">本章用到的主要资料：DeepSeek-V3 Technical Report，2024</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告，2026</a></li><li><a href="https://huggingface.co/spaces/nanotron/ultrascale-playbook">Hugging Face，The Ultra-Scale Playbook</a></li><li><a href="https://jax-ml.github.io/scaling-book">Google DeepMind，How to Scale Your Model</a></li><li><a href="https://cs336.stanford.edu/spring2025">Stanford CS336：Language Modeling from Scratch</a></li><li><a href="https://github.com/gpu-mode/lectures">GPU MODE 讲座</a></li></ul>
+
+<div class="nextsec"><a href="3.15.html">上一节：3.15 推理（下）</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

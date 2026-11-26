@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.14 推理（上） · scratch2modern</title>
+<meta name="description" content="3.14：推理（上）。预填充和生成两个阶段，批处理，连续批处理，PagedAttention 和前缀缓存。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.14 推理（上） · scratch2modern">
+<meta property="og:description" content="3.14：推理（上）。预填充和生成两个阶段，批处理，连续批处理，PagedAttention 和前缀缓存。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.14"><ol class="subs" hidden><li><a href="#two">两个阶段</a></li><li><a href="#batch">批处理：生成阶段的唯一出路</a></li><li><a href="#cb">连续批处理</a></li><li><a href="#paged">管理 KV cache：分页</a></li><li><a href="#prefix">复用 KV cache：前缀缓存</a></li><li><a href="#frontier">前沿怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.14 推理（上）</h2>
+<div class="summary"><div><span class="k">这一节</span>推理服务的基本功：两个阶段、批处理、KV cache 的管理和复用</div><div><span class="k">要点</span>生成被显存带宽卡住，靠批处理；KV cache 占的显存决定能开多大的批</div></div>
+
+<p>模型训练出来以后，绝大部分算力花在推理上：每一次对话、每一个智能体的每一步。推理的瓶颈和训练很不一样。这一节讲推理服务的基本功：两个阶段、批处理、KV cache 的管理和复用。下一节讲更进一步的加速。用到的数字有一部分来自 2.05 的生成实验。</p>
+
+<h3 id="two">两个阶段</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 220" role="img" aria-label="预填充和逐个生成">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="220.0" y="20.0" text-anchor="middle">预填充（prefill）：一次读完整个 prompt</text>
+<text class="ttl" x="680.0" y="20.0" text-anchor="middle">生成（decode）：一次一个 token</text>
+<rect class="k-at" x="30.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="62.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="94.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="126.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="158.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="190.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="222.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="254.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="286.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="318.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="350.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<rect class="k-at" x="382.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<line class="ln" x1="220.0" y1="72.0" x2="220.0" y2="100.0" marker-end="url(#ah1)"/>
+<rect class="k-ff" x="120.0" y="100.0" width="200.0" height="40.0" rx="6"/>
+<text class="bt" x="220.0" y="125.0" text-anchor="middle" style="font-size:13px">一次前向，像训练</text>
+<text class="sm" x="220.0" y="165.0" text-anchor="middle">几千个 token 一起算，矩阵很大：</text>
+<text class="sm" x="220.0" y="183.0" text-anchor="middle">被算力卡住</text>
+<rect class="k-at" x="520.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<line class="ln" x1="534.0" y1="72.0" x2="534.0" y2="100.0" marker-end="url(#ah1)"/>
+<rect class="k-ff" x="500.0" y="100.0" width="70.0" height="40.0" rx="6"/>
+<text class="bt" x="535.0" y="125.0" text-anchor="middle" style="font-size:12px">前向</text>
+<line class="ln" x1="570.0" y1="120.0" x2="590.0" y2="54.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="610.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<line class="ln" x1="624.0" y1="72.0" x2="624.0" y2="100.0" marker-end="url(#ah1)"/>
+<rect class="k-ff" x="590.0" y="100.0" width="70.0" height="40.0" rx="6"/>
+<text class="bt" x="625.0" y="125.0" text-anchor="middle" style="font-size:12px">前向</text>
+<line class="ln" x1="660.0" y1="120.0" x2="680.0" y2="54.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="700.0" y="40.0" width="28.0" height="28.0" rx="3"/>
+<line class="ln" x1="714.0" y1="72.0" x2="714.0" y2="100.0" marker-end="url(#ah1)"/>
+<rect class="k-ff" x="680.0" y="100.0" width="70.0" height="40.0" rx="6"/>
+<text class="bt" x="715.0" y="125.0" text-anchor="middle" style="font-size:12px">前向</text>
+<text class="sm" x="680.0" y="165.0" text-anchor="middle">每一步只算 1 个 token，却要读一遍全部参数和 KV cache：</text>
+<text class="sm" x="680.0" y="183.0" text-anchor="middle">被显存带宽卡住</text>
+</svg></figure>
+<p class="cap">一个请求的生命周期：先预填充整段 prompt，再一个个生成。</p>
+<ul class="plain">
+  <li><b>预填充</b>：把整段 prompt 一次送进模型，算出所有位置的 K、V 存进 cache，并给出第一个 token。和训练的前向一样，几千个 token 一起算，矩阵很大，<b>被算力卡住</b>。它决定了<b>首个 token 的等待时间</b>（TTFT）。</li>
+  <li><b>生成</b>：之后每一步只算一个新 token。可这一步要把模型的全部参数从显存读一遍，还要读这个请求的整个 KV cache。读进来的每个参数只和这一个 token 做一次乘加，算术强度约为 1（3.01），<b>被显存带宽卡得死死的</b>。它决定了<b>每个 token 的间隔</b>（TPOT），也就是用户看到的打字速度。</li>
+</ul>
+
+<h3 id="batch">批处理：生成阶段的唯一出路</h3>
+<p>既然读一遍参数这么贵，就让很多个请求一起生成：读一遍参数，同时给 B 个请求各算一个 token，算术强度就变成了约 B。2.05 的实验正好展示了这一点：</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 254" role="img" aria-label="每秒生成的 token（万）">
+<line class="grid" x1="260.0" x2="260.0" y1="10" y2="214"/><text class="tick" x="260.0" y="230" text-anchor="middle">0</text>
+<line class="grid" x1="348.9" x2="348.9" y1="10" y2="214"/><text class="tick" x="348.9" y="230" text-anchor="middle">5</text>
+<line class="grid" x1="437.8" x2="437.8" y1="10" y2="214"/><text class="tick" x="437.8" y="230" text-anchor="middle">10</text>
+<line class="grid" x1="526.7" x2="526.7" y1="10" y2="214"/><text class="tick" x="526.7" y="230" text-anchor="middle">15</text>
+<text class="lab" x="250" y="32" text-anchor="end">batch 64，MHA（每步 5.8 ms）</text>
+<rect class="bar1" x="260" y="16" width="19.5" height="22" rx="3"/>
+<text class="val" x="287.5" y="32">1.1</text>
+<text class="lab" x="250" y="66" text-anchor="end">batch 64，GQA-2（每步 6.1 ms）</text>
+<rect class="bar1" x="260" y="50" width="18.6" height="22" rx="3"/>
+<text class="val" x="286.6" y="66">1.0</text>
+<text class="lab" x="250" y="100" text-anchor="end">batch 256，MHA（每步 6.1 ms）</text>
+<rect class="bar1" x="260" y="84" width="74.7" height="22" rx="3"/>
+<text class="val" x="342.7" y="100">4.2</text>
+<text class="lab" x="250" y="134" text-anchor="end">batch 256，GQA-2（每步 6.0 ms）</text>
+<rect class="bar1" x="260" y="118" width="76.0" height="22" rx="3"/>
+<text class="val" x="344.0" y="134">4.3</text>
+<text class="lab" x="250" y="168" text-anchor="end">batch 1024，MHA（每步 19.2 ms）</text>
+<rect class="bar1" x="260" y="152" width="95.0" height="22" rx="3"/>
+<text class="val" x="363.0" y="168">5.3</text>
+<text class="lab" x="250" y="202" text-anchor="end">batch 1024，GQA-2（每步 6.2 ms）</text>
+<rect class="bar1" x="260" y="186" width="293.5" height="22" rx="3"/>
+<text class="val" x="561.5" y="202">16.5</text>
+</svg></figure>
+<p class="cap">2.05 的小模型，512 个 token 的开头再生成 512 个。数字来自 2.05 的实测。</p>
+<ul class="plain">
+  <li>batch 从 64 加到 256，每步的时间几乎不变（都在 6 ms 左右），每秒生成的 token 却翻了 4 倍：<b>多带几个请求几乎是免费的</b>。</li>
+  <li>到 batch 1024，MHA 的 KV cache 有 16 GiB，每步要读一遍，时间涨到 19 ms，被 KV cache 的读取卡住了；GQA-2 的 cache 只有它的四分之一，还在 6 ms，吞吐是 MHA 的 3 倍。</li>
+</ul>
+<p>所以推理服务的核心矛盾是：<b>批越大，总吞吐越高，但每个请求的 KV cache 都要占显存</b>。能同时放下多少个请求，就决定了能开多大的批。第二章里省 KV cache 的一切努力（GQA、MLA、K = V、压缩、线性注意力），最终都兑现在这里。</p>
+
+<h3 id="cb">连续批处理</h3>
+<p>最朴素的批处理是凑满一批一起开始、一起结束。可请求的长度各不相同，先生成完的只能等着最长的那个，新请求也得等这一批全部结束才能进来。<b>连续批处理</b>（Orca，2022）改成<b>每生成一步就重新组一次批</b>：生成完的请求立刻离开，新的请求立刻加入。GPU 一直满载，等待时间也大大缩短。现在所有推理框架都这么做。</p>
+<p><b>分块预填充</b>：一个几万 token 的长 prompt 做预填充要好几百毫秒，这期间其他请求的生成全卡住，打字速度会突然一顿。把长 prompt 切成小块，每一步塞一块进来和其他请求的生成一起算，两者都不耽误。</p>
+
+<h3 id="paged">管理 KV cache：分页</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 250" role="img" aria-label="PagedAttention：KV cache 按页存，像操作系统管理内存">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="220.0" y="20.0" text-anchor="middle">连续存放：按最大长度预留，浪费</text>
+<text class="ttl" x="680.0" y="20.0" text-anchor="middle">分页：用到哪页分配哪页</text>
+<rect class="k-at" x="30.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-at" x="68.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-at" x="106.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-at" x="144.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-at" x="182.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="220.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="258.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="296.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="334.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="372.0" y="40.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-li" x="30.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-li" x="68.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="106.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="144.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="182.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="220.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="258.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="296.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="334.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="372.0" y="80.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="30.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="68.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="106.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="144.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="182.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="220.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="k-ff" x="258.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="296.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="334.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<rect class="bx nm" x="372.0" y="120.0" width="34.0" height="32.0" rx="2"/>
+<text class="sm" x="220.0" y="178.0" text-anchor="middle">每个请求按最长可能长度占一整段，</text>
+<text class="sm" x="220.0" y="196.0" text-anchor="middle">还没生成的部分空着，别人也用不了</text>
+<rect class="k-at" x="500.0" y="40.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="531.0" y="63.0" text-anchor="middle" style="font-size:11px">页 0</text>
+<rect class="k-li" x="570.0" y="40.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="601.0" y="63.0" text-anchor="middle" style="font-size:11px">页 1</text>
+<rect class="k-ff" x="640.0" y="40.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="671.0" y="63.0" text-anchor="middle" style="font-size:11px">页 2</text>
+<rect class="k-at" x="710.0" y="40.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="741.0" y="63.0" text-anchor="middle" style="font-size:11px">页 3</text>
+<rect class="k-ff" x="780.0" y="40.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="811.0" y="63.0" text-anchor="middle" style="font-size:11px">页 4</text>
+<rect class="k-at" x="500.0" y="84.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="531.0" y="107.0" text-anchor="middle" style="font-size:11px">页 5</text>
+<rect class="k-ff" x="570.0" y="84.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="601.0" y="107.0" text-anchor="middle" style="font-size:11px">页 6</text>
+<rect class="k-li" x="640.0" y="84.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="671.0" y="107.0" text-anchor="middle" style="font-size:11px">页 7</text>
+<rect class="k-ff" x="710.0" y="84.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="741.0" y="107.0" text-anchor="middle" style="font-size:11px">页 8</text>
+<rect class="k-at" x="780.0" y="84.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="811.0" y="107.0" text-anchor="middle" style="font-size:11px">页 9</text>
+<rect class="k-ff" x="500.0" y="128.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="531.0" y="151.0" text-anchor="middle" style="font-size:11px">页 10</text>
+<rect class="k-ff" x="570.0" y="128.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="601.0" y="151.0" text-anchor="middle" style="font-size:11px">页 11</text>
+<rect class="k-ff" x="640.0" y="128.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="671.0" y="151.0" text-anchor="middle" style="font-size:11px">页 12</text>
+<rect class="bx nm" x="710.0" y="128.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="741.0" y="151.0" text-anchor="middle" style="font-size:11px">页 13</text>
+<rect class="bx nm" x="780.0" y="128.0" width="62.0" height="36.0" rx="6"/>
+<text class="bt" x="811.0" y="151.0" text-anchor="middle" style="font-size:11px">页 14</text>
+<text class="sm" x="680.0" y="190.0" text-anchor="middle">每页存 16 个 token；每个请求有一张"页表"，</text>
+<text class="sm" x="680.0" y="208.0" text-anchor="middle">记着自己的第几页在哪。用完的页马上还回去</text>
+</svg></figure>
+<p class="cap">左：每个请求一整段连续空间。右：分成固定大小的页，三种颜色的请求的页交错存放。</p>
+<p>不知道一个请求最后会生成多长，如果按最大长度给每个请求预留一整段连续的显存，大部分都会空着浪费。<b>PagedAttention</b>（vLLM，2023）借用操作系统管理内存的办法：把 KV cache 切成固定大小的页（比如 16 个 token 一页），每个请求用一张页表记录自己的页在哪，用到哪页分配哪页，用完马上还回去。浪费从一大半降到几乎没有，同一张卡能同时放下的请求多了好几倍。注意力的 kernel 也要改成"按页表去找 K、V"。</p>
+
+<h3 id="prefix">复用 KV cache：前缀缓存</h3>
+<p>很多请求有相同的开头：同一段系统提示词、同一份长文档、多轮对话前面的所有轮次、智能体每一步都带着的长长的历史。它们的 KV cache 完全一样，没必要每次重新预填充。<b>前缀缓存</b>把算过的 KV cache 留着，新请求命中相同的前缀就直接复用。SGLang（2024）用一棵前缀树（RadixAttention）来管理这些缓存，自动找到最长的公共前缀。</p>
+<p>对智能体来说，这一点特别关键：每一步的输入都是"之前的全部历史 + 一点新内容"，命中率很高。DeepSeek-V4 部署时甚至把 KV cache 存到<b>磁盘</b>上，跨请求、长时间地复用。它的压缩注意力（2.08）在这里又带来一个好处：压缩后的 KV 条目很小，可以全部存盘；而保留的那部分不压缩的局部窗口 KV 每层都有、体积约是压缩部分的 8 倍，他们为此设计了三种不同的存法，在占用空间和命中后要重算多少之间取舍。</p>
+
+<h3 id="frontier">前沿怎么做</h3>
+<ul class="plain">
+  <li><b>推理框架</b>：vLLM、SGLang 是最常用的开源推理引擎，NVIDIA 有 TensorRT-LLM。上面这些（连续批处理、分页、前缀缓存、分块预填充）都是它们的标配。</li>
+  <li><b>前沿模型发布时，通常会和这些框架合作，第一天就给出支持</b>，因为新的注意力写法（MLA、稀疏、压缩、线性）都需要框架里的新 kernel 和新的 cache 管理方式。</li>
+  <li><b>KV cache 的精度也在降</b>：Mistral Large 4 用 FP8 的 KV cache，DeepSeek-V4.1-Flash 用 FP4（3.06）。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>预填充被算力卡住，生成被显存带宽卡住。</b></li>
+  <li><b>批处理是生成阶段的唯一出路</b>：读一遍参数，同时给很多请求生成；能开多大的批由 KV cache 占多少显存决定。</li>
+  <li><b>连续批处理、分页、前缀缓存</b>：让 GPU 一直满载、显存不浪费、相同的前缀不重算。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://www.usenix.org/conference/osdi22/presentation/yu">Yu 等，Orca: A Distributed Serving System for Transformer-Based Generative Models（连续批处理），2022</a></li><li><a href="https://arxiv.org/abs/2309.06180">Kwon 等，Efficient Memory Management for Large Language Model Serving with PagedAttention（vLLM），2023</a></li><li><a href="https://arxiv.org/abs/2312.07104">Zheng 等，SGLang: Efficient Execution of Structured Language Model Programs（RadixAttention），2023</a></li><li><a href="https://arxiv.org/abs/2308.16369">Agrawal 等，SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills，2023</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（3.5 节推理框架：KV cache 管理和磁盘存储），2026</a></li><li><a href="2.05.html">本项目 2.05：注意力的 K、V（生成实验）</a></li></ul>
+
+<div class="nextsec"><a href="3.13.html">上一节：3.13 大集群</a> · <a href="3.15.html">下一节：3.15 推理（下）</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

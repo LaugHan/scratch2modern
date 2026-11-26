@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.07 数据并行 · scratch2modern</title>
+<meta name="description" content="3.07：数据并行和集合通信。all-reduce、reduce-scatter、all-gather、all-to-all，环形 all-reduce，通信和计算的重叠。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.07 数据并行 · scratch2modern">
+<meta property="og:description" content="3.07：数据并行和集合通信。all-reduce、reduce-scatter、all-gather、all-to-all，环形 all-reduce，通信和计算的重叠。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.07"><ol class="subs" hidden><li><a href="#coll">集合通信</a></li><li><a href="#ring">all-reduce 是怎么做的</a></li><li><a href="#ddp">数据并行</a></li><li><a href="#frontier">前沿训练怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.07 数据并行</h2>
+<div class="summary"><div><span class="k">这一节</span>多卡之间怎么传数据；每张卡一份模型、各算一部分数据</div><div><span class="k">要点</span>all-reduce = reduce-scatter + all-gather；我们卡间约 21 GB/s，H100 的 NVLink 450 GB/s</div></div>
+
+<p>从这一节开始讲多张卡。最简单的做法是<b>数据并行</b>：每张卡放一份完整的模型，各自算一部分数据，算完把梯度平均一下，大家用同样的梯度更新，参数就一直保持一致。在讲它之前，先讲多卡之间是怎么传数据的。这一节没有我们自己的实验。</p>
+
+<h3 id="coll">集合通信</h3>
+<p>多卡训练里的通信，几乎都可以归结为下面六种"集合通信"操作。NVIDIA 的 NCCL 库实现了它们，PyTorch 的 <code>torch.distributed</code> 调用的就是它：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 470" role="img" aria-label="六种集合通信">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="26.0" text-anchor="start" style="font-size:13px">广播 broadcast</text>
+<text class="sm" x="20.0" y="44.0" text-anchor="start">一张卡的数据发给所有卡</text>
+<text class="sm" x="22.0" y="69.0" text-anchor="start">卡0</text>
+<rect class="k-at" x="56.0" y="56.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="56.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="93.0" text-anchor="start">卡1</text>
+<rect class="bx nm" x="56.0" y="80.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="80.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="117.0" text-anchor="start">卡2</text>
+<rect class="bx nm" x="56.0" y="104.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="104.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="141.0" text-anchor="start">卡3</text>
+<rect class="bx nm" x="56.0" y="128.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="128.0" width="16.0" height="16.0" rx="2"/>
+<line class="ln" x1="140.0" y1="102.0" x2="240.0" y2="102.0" marker-end="url(#ah1)"/>
+<text class="nt" x="470.0" y="26.0" text-anchor="start" style="font-size:13px">归约 reduce</text>
+<text class="sm" x="470.0" y="44.0" text-anchor="start">所有卡的数据加起来，放到一张卡</text>
+<text class="sm" x="472.0" y="69.0" text-anchor="start">卡0</text>
+<rect class="k-at" x="506.0" y="56.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="706.0" y="56.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="93.0" text-anchor="start">卡1</text>
+<rect class="k-li" x="506.0" y="80.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="706.0" y="80.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="117.0" text-anchor="start">卡2</text>
+<rect class="k-ff" x="506.0" y="104.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="706.0" y="104.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="141.0" text-anchor="start">卡3</text>
+<rect class="k-mo" x="506.0" y="128.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="706.0" y="128.0" width="16.0" height="16.0" rx="2"/>
+<line class="ln" x1="590.0" y1="102.0" x2="690.0" y2="102.0" marker-end="url(#ah1)"/>
+<text class="nt" x="20.0" y="178.0" text-anchor="start" style="font-size:13px">全归约 all-reduce</text>
+<text class="sm" x="20.0" y="196.0" text-anchor="start">加起来，每张卡都拿到总和</text>
+<text class="sm" x="22.0" y="221.0" text-anchor="start">卡0</text>
+<rect class="k-at" x="56.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="256.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="245.0" text-anchor="start">卡1</text>
+<rect class="k-li" x="56.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="256.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="269.0" text-anchor="start">卡2</text>
+<rect class="k-ff" x="56.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="256.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="293.0" text-anchor="start">卡3</text>
+<rect class="k-mo" x="56.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="256.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<line class="ln" x1="140.0" y1="254.0" x2="240.0" y2="254.0" marker-end="url(#ah1)"/>
+<text class="nt" x="470.0" y="178.0" text-anchor="start" style="font-size:13px">归约散射 reduce-scatter</text>
+<text class="sm" x="470.0" y="196.0" text-anchor="start">加起来，每张卡只拿总和的一段</text>
+<text class="sm" x="472.0" y="221.0" text-anchor="start">卡0</text>
+<rect class="k-at" x="506.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="524.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="542.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="560.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="706.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="724.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="742.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="760.0" y="208.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="245.0" text-anchor="start">卡1</text>
+<rect class="k-at" x="506.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="524.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="542.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="560.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="706.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="724.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="742.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="760.0" y="232.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="269.0" text-anchor="start">卡2</text>
+<rect class="k-at" x="506.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="524.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="542.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="560.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="706.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="724.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="742.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="760.0" y="256.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="293.0" text-anchor="start">卡3</text>
+<rect class="k-at" x="506.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="524.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="542.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="560.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="706.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="724.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="742.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mem" x="760.0" y="280.0" width="16.0" height="16.0" rx="2"/>
+<line class="ln" x1="590.0" y1="254.0" x2="690.0" y2="254.0" marker-end="url(#ah1)"/>
+<text class="nt" x="20.0" y="330.0" text-anchor="start" style="font-size:13px">全收集 all-gather</text>
+<text class="sm" x="20.0" y="348.0" text-anchor="start">每张卡的一段拼起来，每张卡都拿到全部</text>
+<text class="sm" x="22.0" y="373.0" text-anchor="start">卡0</text>
+<rect class="k-at" x="56.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="74.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="92.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="110.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="274.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="292.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="310.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="397.0" text-anchor="start">卡1</text>
+<rect class="bx nm" x="56.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="74.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="92.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="110.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="274.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="292.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="310.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="421.0" text-anchor="start">卡2</text>
+<rect class="bx nm" x="56.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="74.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="92.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="110.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="274.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="292.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="310.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="22.0" y="445.0" text-anchor="start">卡3</text>
+<rect class="bx nm" x="56.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="74.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="bx nm" x="92.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="110.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="256.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="274.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="292.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="310.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<line class="ln" x1="140.0" y1="406.0" x2="240.0" y2="406.0" marker-end="url(#ah1)"/>
+<text class="nt" x="470.0" y="330.0" text-anchor="start" style="font-size:13px">全交换 all-to-all</text>
+<text class="sm" x="470.0" y="348.0" text-anchor="start">每张卡给每张卡发一份不同的数据</text>
+<text class="sm" x="472.0" y="373.0" text-anchor="start">卡0</text>
+<rect class="k-at" x="506.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="524.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="542.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="560.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="706.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="724.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="742.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="760.0" y="360.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="397.0" text-anchor="start">卡1</text>
+<rect class="k-li" x="506.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="524.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="542.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="560.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="706.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="724.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="742.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="760.0" y="384.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="421.0" text-anchor="start">卡2</text>
+<rect class="k-ff" x="506.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="524.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="542.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="560.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="706.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="724.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="742.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="760.0" y="408.0" width="16.0" height="16.0" rx="2"/>
+<text class="sm" x="472.0" y="445.0" text-anchor="start">卡3</text>
+<rect class="k-mo" x="506.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="524.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="542.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="560.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-at" x="706.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-li" x="724.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-ff" x="742.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<rect class="k-mo" x="760.0" y="432.0" width="16.0" height="16.0" rx="2"/>
+<line class="ln" x1="590.0" y1="406.0" x2="690.0" y2="406.0" marker-end="url(#ah1)"/>
+</svg></figure>
+<p class="cap">每一行是一张卡，左边是通信前，右边是通信后。</p>
+<p class="cap" style="margin-top:-12px;line-height:2"><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-at);border:1px solid var(--k-at-s)"></span>卡 0 的数据</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-li);border:1px solid var(--k-li-s)"></span>卡 1</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-ff);border:1px solid var(--k-ff-s)"></span>卡 2</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-mo);border:1px solid var(--k-mo-s)"></span>卡 3</span><span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;white-space:nowrap"><span style="display:inline-block;width:16px;height:11px;border-radius:2px;background:var(--k-mem);border:1px solid var(--k-mem-s)"></span>加起来的结果</span></p>
+<p>后面几节会一再用到它们：数据并行用 all-reduce；ZeRO 和 FSDP 用 reduce-scatter 和 all-gather（3.08）；张量并行用 all-reduce（3.09）；专家并行用 all-to-all（3.12）。注意 <b>all-reduce = reduce-scatter + all-gather</b>，这个拆法后面很重要。</p>
+
+<h3 id="ring">all-reduce 是怎么做的</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 210" role="img" aria-label="环形 all-reduce">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="bx nm" x="60.0" y="30.0" width="120.0" height="50.0" rx="6"/>
+<text class="bt" x="120.0" y="60.0" text-anchor="middle" style="font-size:12px">GPU 0</text>
+<rect class="bx nm" x="250.0" y="30.0" width="120.0" height="50.0" rx="6"/>
+<text class="bt" x="310.0" y="60.0" text-anchor="middle" style="font-size:12px">GPU 1</text>
+<rect class="bx nm" x="440.0" y="30.0" width="120.0" height="50.0" rx="6"/>
+<text class="bt" x="500.0" y="60.0" text-anchor="middle" style="font-size:12px">GPU 2</text>
+<rect class="bx nm" x="630.0" y="30.0" width="120.0" height="50.0" rx="6"/>
+<text class="bt" x="690.0" y="60.0" text-anchor="middle" style="font-size:12px">GPU 3</text>
+<line class="acc" x1="180.0" y1="55.0" x2="250.0" y2="55.0" marker-end="url(#ah2)"/>
+<line class="acc" x1="370.0" y1="55.0" x2="440.0" y2="55.0" marker-end="url(#ah2)"/>
+<line class="acc" x1="560.0" y1="55.0" x2="630.0" y2="55.0" marker-end="url(#ah2)"/>
+<path class="acc" d="M690.0,80 V120 H120.0 V80" marker-end="url(#ah2)"/>
+<text class="sm" x="450.0" y="150.0" text-anchor="middle">每张卡把梯度切成 4 段，沿着环一边传一边加：先 3 轮"传一段、加一段"（相当于 reduce-scatter），</text>
+<text class="sm" x="450.0" y="170.0" text-anchor="middle">每张卡得到一段的总和；再 3 轮把各自的那段传一圈（相当于 all-gather）。</text>
+<text class="nt" x="450.0" y="194.0" text-anchor="middle" style="font-size:13px">每张卡发出的数据总量是 2 ×（N − 1）/ N 份梯度，几乎和卡数无关。</text>
+</svg></figure>
+<p class="cap">4 张卡排成一个环，每张卡只和左右邻居通信。</p>
+<p>最直接的做法是所有卡把梯度发给一张卡，加完再发回去，可那张卡的带宽就成了瓶颈。<b>环形 all-reduce</b> 让每张卡只和邻居通信、每次只传一段，所有连接同时在用。每张卡发出的数据量是 2(N − 1)/N 份梯度，卡再多也不超过 2 份。实际的 NCCL 会按拓扑选环、树或者两者的组合。</p>
+
+<h3 id="ddp">数据并行</h3>
+<p>流程是：每张卡读不同的数据 → 各自前向、反向 → all-reduce 梯度求平均 → 各自用同样的梯度更新。有效的 batch 是每张卡的 batch 乘以卡数。</p>
+<p>通信不必等反向全部算完才开始。PyTorch 的 DDP 把梯度按层分成若干"桶"，最后几层的梯度先算出来，凑满一桶就开始 all-reduce，同时 GPU 继续算前面层的反向：</p>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 170" role="img" aria-label="反向计算和梯度通信重叠">
+<defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="34.0" text-anchor="start" style="font-size:13px">计算</text>
+<text class="nt" x="20.0" y="84.0" text-anchor="start" style="font-size:13px">通信</text>
+<rect class="k-at" x="80.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="118.0" y="37.0" text-anchor="middle" style="font-size:11px">第 8 层反向</text>
+<rect class="k-at" x="160.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="198.0" y="37.0" text-anchor="middle" style="font-size:11px">第 7 层反向</text>
+<rect class="k-at" x="240.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="278.0" y="37.0" text-anchor="middle" style="font-size:11px">第 6 层反向</text>
+<rect class="k-at" x="320.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="358.0" y="37.0" text-anchor="middle" style="font-size:11px">第 5 层反向</text>
+<rect class="k-at" x="400.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="438.0" y="37.0" text-anchor="middle" style="font-size:11px">第 4 层反向</text>
+<rect class="k-at" x="480.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="518.0" y="37.0" text-anchor="middle" style="font-size:11px">第 3 层反向</text>
+<rect class="k-at" x="560.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="598.0" y="37.0" text-anchor="middle" style="font-size:11px">第 2 层反向</text>
+<rect class="k-at" x="640.0" y="18.0" width="76.0" height="28.0" rx="6"/>
+<text class="bt" x="678.0" y="37.0" text-anchor="middle" style="font-size:11px">第 1 层反向</text>
+<rect class="k-li" x="240.0" y="68.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="315.0" y="87.0" text-anchor="middle" style="font-size:11px">第 8、7 层的梯度</text>
+<rect class="k-li" x="400.0" y="68.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="475.0" y="87.0" text-anchor="middle" style="font-size:11px">第 6、5 层的梯度</text>
+<rect class="k-li" x="560.0" y="68.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="635.0" y="87.0" text-anchor="middle" style="font-size:11px">第 4、3 层的梯度</text>
+<rect class="k-li" x="720.0" y="68.0" width="150.0" height="28.0" rx="6"/>
+<text class="bt" x="795.0" y="87.0" text-anchor="middle" style="font-size:11px">第 2、1 层的梯度</text>
+<text class="sm" x="450.0" y="130.0" text-anchor="middle">最后几层的梯度先算完，打成一包就开始传，同时继续算前面层的反向；只有最后一包的通信露在外面</text>
+</svg></figure>
+<p class="cap">示意：把通信藏在计算后面，是所有并行方法共同的追求。</p>
+<p>能不能藏住，取决于带宽和计算量的比。拿我们 2.01 的模型估一下：7720 万个参数的梯度，fp32 是 309 MB，4 张卡做环形 all-reduce，每张卡要发约 463 MB。我们的机器上卡之间没有直连，要经过 CPU，我们在这台机器上实测约 21 GB/s，传完要 20 多毫秒；而一张卡算一步要 189 ms。所以在我们的机器上做数据并行，通信大约占一成，而且大部分能藏在反向后面。（4 张卡同时传时，它们共用 CPU 那边的通道，实际可能更慢，这一点没有测。）</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 220" role="img" aria-label="卡之间的单向带宽（GB/s）">
+<line class="grid" x1="290.0" x2="290.0" y1="10" y2="180"/><text class="tick" x="290.0" y="196" text-anchor="middle">0</text>
+<line class="grid" x1="362.5" x2="362.5" y1="10" y2="180"/><text class="tick" x="362.5" y="196" text-anchor="middle">250</text>
+<line class="grid" x1="435.0" x2="435.0" y1="10" y2="180"/><text class="tick" x="435.0" y="196" text-anchor="middle">500</text>
+<line class="grid" x1="507.5" x2="507.5" y1="10" y2="180"/><text class="tick" x="507.5" y="196" text-anchor="middle">750</text>
+<line class="grid" x1="580.0" x2="580.0" y1="10" y2="180"/><text class="tick" x="580.0" y="196" text-anchor="middle">1000</text>
+<text class="lab" x="280" y="32" text-anchor="end">我们的机器：卡之间经 CPU（实测）</text>
+<rect class="bar2" x="290" y="16" width="6.1" height="22" rx="3"/>
+<text class="val" x="304.1" y="32">21</text>
+<text class="lab" x="280" y="66" text-anchor="end">PCIe 4.0 x16（理论）</text>
+<rect class="bar1" x="290" y="50" width="9.3" height="22" rx="3"/>
+<text class="val" x="307.3" y="66">32</text>
+<text class="lab" x="280" y="100" text-anchor="end">InfiniBand 400 Gb/s（每张卡一条）</text>
+<rect class="bar1" x="290" y="84" width="14.5" height="22" rx="3"/>
+<text class="val" x="312.5" y="100">50</text>
+<text class="lab" x="280" y="134" text-anchor="end">H100 的 NVLink</text>
+<rect class="bar1" x="290" y="118" width="130.5" height="22" rx="3"/>
+<text class="val" x="428.5" y="134">450</text>
+<text class="lab" x="280" y="168" text-anchor="end">B200 的 NVLink</text>
+<rect class="bar1" x="290" y="152" width="261.0" height="22" rx="3"/>
+<text class="val" x="559.0" y="168">900</text>
+</svg></figure>
+<p class="cap">几种连接的单向带宽。我们的数字是实测，其余按规格。NVLink 是 GPU 之间的专用高速连接，H100、B200 服务器里 8 张卡（或更多）之间都有。</p>
+<p>差距很大：一台 H100 服务器里，卡之间的 NVLink 比我们快二十多倍。这决定了哪些并行方法能用在哪里：数据并行每一步只通信一次梯度，对带宽要求最低，可以跨机器；后面的张量并行每层都要通信，只能放在 NVLink 连着的卡之间。</p>
+
+<h3 id="frontier">前沿训练怎么做</h3>
+<ul class="plain">
+  <li><b>数据并行永远是最外面的一层</b>：几千张卡训练时，模型先用其他方法切到几十张卡上，这样一组"模型副本"再复制很多份做数据并行。</li>
+  <li><b>几乎没人再用"每张卡一整份模型"的原始数据并行</b>，因为参数、梯度、优化器状态每张卡都存一份太浪费，而是用 3.08 的 ZeRO 或 FSDP 把它们切开。DeepSeek-V3 用的是 ZeRO-1，Mistral Large 4 用的是 ZeRO-2。</li>
+  <li><b>跨机房的规模上</b>，还有人研究每隔很多步才同步一次（比如 DiLoCo），大幅减少通信。</li>
+</ul>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>六种集合通信</b>：广播、归约、all-reduce、reduce-scatter、all-gather、all-to-all；all-reduce = reduce-scatter + all-gather。</li>
+  <li><b>数据并行</b>：每张卡一份模型、不同的数据，梯度 all-reduce 求平均；通信按桶藏在反向后面。</li>
+  <li><b>带宽决定一切</b>：我们的卡之间约 21 GB/s，H100 服务器内的 NVLink 是 450 GB/s。数据并行对带宽要求最低，可以跨机器。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html">NVIDIA，NCCL 文档：Collective Operations</a></li><li><a href="https://arxiv.org/abs/2006.15704">Li 等，PyTorch Distributed: Experiences on Accelerating Data Parallel Training（DDP 的分桶），2020</a></li><li><a href="https://huggingface.co/spaces/nanotron/ultrascale-playbook">Hugging Face，The Ultra-Scale Playbook（数据并行一章）</a></li><li><a href="https://github.com/stanford-cs336/assignment2-systems">Stanford CS336 作业 2：自己实现数据并行和优化器状态切分</a></li><li><a href="https://arxiv.org/abs/2311.08105">Douillard 等，DiLoCo: Distributed Low-Communication Training of Language Models，2023</a></li></ul>
+
+<div class="nextsec"><a href="3.06.html">上一节：3.06 低精度</a> · <a href="3.08.html">下一节：3.08 ZeRO 与 FSDP</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

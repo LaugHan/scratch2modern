@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.05 FlashAttention · scratch2modern</title>
+<meta name="description" content="3.05：FlashAttention。普通注意力为什么慢，在线 softmax 怎么让注意力分块算，以及生成时的 FlashDecoding。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.05 FlashAttention · scratch2modern">
+<meta property="og:description" content="3.05：FlashAttention。普通注意力为什么慢，在线 softmax 怎么让注意力分块算，以及生成时的 FlashDecoding。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.05"><ol class="subs" hidden><li><a href="#naive">普通注意力慢在哪</a></li><li><a href="#online">关键一步：分块的 softmax</a></li><li><a href="#flash">FlashAttention</a></li><li><a href="#ours">我们前面踩过的坑</a></li><li><a href="#decode">生成时：换一种切法</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.05 FlashAttention</h2>
+<div class="summary"><div><span class="k">这一节</span>把注意力的两个矩阵乘和 softmax 融成一个 kernel，n × n 的分数从不落到显存</div><div><span class="k">要点</span>在线 softmax 让分块结果完全相等；显存从 n² 降到 n；注意力写法一变就要新 kernel</div></div>
+
+<p>注意力是 Transformer 里最特别的一块：它有两个矩阵乘（Q·Kᵀ 和 P·V），中间夹着一个 softmax，而且中间结果是一个 n × n 的矩阵，随序列长度平方增长。FlashAttention（Dao 等，2022）把这三步融成一个 kernel，分数矩阵从不写进显存。它是 3.01 到 3.04 所有思想的集大成：融合、分块、少往返显存。我们从 1.09 起就在用它，PyTorch 的 <code>scaled_dot_product_attention</code> 在条件允许时调用的就是它。</p>
+
+<h3 id="naive">普通注意力慢在哪</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 250" role="img" aria-label="普通注意力：n × n 的分数矩阵要在显存里写一遍、读一遍">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="k-li" x="20.0" y="200.0" width="860.0" height="34.0" rx="6"/>
+<text class="bt" x="450.0" y="222.0" text-anchor="middle" style="font-size:14px">显存</text>
+<rect class="k-at" x="40.0" y="40.0" width="120.0" height="40.0" rx="6"/>
+<text class="bt" x="100.0" y="65.0" text-anchor="middle" style="font-size:14px">Q·Kᵀ</text>
+<line class="ln" x1="70.0" y1="200.0" x2="70.0" y2="80.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="130.0" y1="80.0" x2="130.0" y2="200.0" marker-end="url(#ah1)"/>
+<text class="sm" x="140.0" y="150.0" text-anchor="start">写回 S（n×n）</text>
+<rect class="k-at" x="330.0" y="40.0" width="120.0" height="40.0" rx="6"/>
+<text class="bt" x="390.0" y="65.0" text-anchor="middle" style="font-size:14px">softmax</text>
+<line class="ln" x1="360.0" y1="200.0" x2="360.0" y2="80.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="420.0" y1="80.0" x2="420.0" y2="200.0" marker-end="url(#ah1)"/>
+<text class="sm" x="430.0" y="150.0" text-anchor="start">写回 P（n×n）</text>
+<rect class="k-at" x="620.0" y="40.0" width="120.0" height="40.0" rx="6"/>
+<text class="bt" x="680.0" y="65.0" text-anchor="middle" style="font-size:14px">P·V</text>
+<line class="ln" x1="650.0" y1="200.0" x2="650.0" y2="80.0" marker-end="url(#ah1)"/>
+<line class="acc" x1="710.0" y1="80.0" x2="710.0" y2="200.0" marker-end="url(#ah1)"/>
+<text class="sm" x="720.0" y="150.0" text-anchor="start">写回 O（n×d）</text>
+<text class="sm" x="450.0" y="22.0" text-anchor="middle">三个 kernel，S 和 P 各要写一遍、读一遍</text>
+</svg></figure>
+<p class="cap">先算 S = Q·Kᵀ 写回显存，再读出来做 softmax 得到 P、写回去，最后读 P 和 V 算输出。</p>
+<p>S 和 P 都是 n × n 的。一条 8192 长的序列、32 个头、bf16，S 就是 4 GB，P 再来 4 GB，每一层都要写一遍、读一遍。softmax 本身是强度很低的运算（3.01），时间全花在搬这两个大矩阵上。训练时 P 还得存下来给反向用，显存也随长度平方增长：</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 300" role="img" aria-label="一层注意力的显存">
+<line class="grid" x1="56" x2="540" y1="254.0" y2="254.0"/><text class="tick" x="48" y="258.0" text-anchor="end">0</text>
+<line class="grid" x1="56" x2="540" y1="199.5" y2="199.5"/><text class="tick" x="48" y="203.5" text-anchor="end">250</text>
+<line class="grid" x1="56" x2="540" y1="144.9" y2="144.9"/><text class="tick" x="48" y="148.9" text-anchor="end">500</text>
+<line class="grid" x1="56" x2="540" y1="90.4" y2="90.4"/><text class="tick" x="48" y="94.4" text-anchor="end">750</text>
+<line class="grid" x1="56" x2="540" y1="35.8" y2="35.8"/><text class="tick" x="48" y="39.8" text-anchor="end">1000</text>
+<text class="tick" x="56.0" y="272" text-anchor="middle">1K</text>
+<text class="tick" x="263.4" y="272" text-anchor="middle">8K</text>
+<text class="tick" x="470.9" y="272" text-anchor="middle">64K</text>
+<text class="tick" x="540.0" y="272" text-anchor="middle">128K</text>
+<text class="tick" x="298" y="294" text-anchor="middle">序列长度（对数坐标）</text>
+<text class="tick" x="12" y="134" text-anchor="middle" transform="rotate(-90 12 134)">GB</text>
+<path class="l2" d="M56.0,254.0 L125.1,253.9 L194.3,253.8 L263.4,253.1 L332.6,250.5 L401.7,240.0 L470.9,198.1 L540.0,30.6"/>
+<path class="avg" d="M56.0,254.0 L125.1,254.0 L194.3,254.0 L263.4,253.9 L332.6,253.9 L401.7,253.8 L470.9,253.6 L540.0,253.1"/>
+<text class="lab" x="548" y="34.6">普通</text>
+<text class="lab" x="548" y="257.1">Flash</text>
+</svg></figure>
+<p class="cap">一层注意力的显存（一条序列、32 个头、每头 128 维、bf16）。普通注意力存下 n × n 的分数，FlashAttention 只存和 n 成正比的 Q、K、V、O。</p>
+
+<h3 id="online">关键一步：分块的 softmax</h3>
+<p>能不能像矩阵乘那样分块，一块块算、不存整个 S？难点在 softmax：一行的 softmax 要除以整行的 Σexp，要先看完整行才知道分母。而且为了数值稳定，还要先减去整行的最大值。</p>
+<p>办法叫<b>在线 softmax</b>：一边扫一边维护两个数，到目前为止的最大值 m 和"减去 m 以后的指数和" l。来了一块新的分数 s<sub>1</sub>…s<sub>k</sub>：</p>
+<div class="math">\[m' = \max(m, \max_i s_i), \qquad l' = l\,e^{m - m'} + \sum_i e^{s_i - m'}\]</div>
+<p>旧的部分乘一个 e<sup>m − m'</sup> 修正一下就行，不用回头重算。输出也一样：维护一个累加的 O = Σ e<sup>s − m</sup>·v，最大值变了就把旧的 O 乘同一个修正系数，最后除以 l。这样整行不用同时在手里，一块块扫过去，结果和一次算完<b>完全相等</b>，不是近似。</p>
+
+<h3 id="flash">FlashAttention</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 330" role="img" aria-label="FlashAttention：一块 Q 固定，K、V 一块块流过，分数矩阵从不落到显存">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="110.0" y="22.0" text-anchor="middle">Q</text>
+<text class="ttl" x="330.0" y="22.0" text-anchor="middle">Kᵀ</text>
+<text class="ttl" x="720.0" y="22.0" text-anchor="middle">V</text>
+<rect class="bx nm" x="60.0" y="36.0" width="100.0" height="30.0" rx="6"/>
+<rect class="bx nm" x="60.0" y="70.0" width="100.0" height="30.0" rx="6"/>
+<rect class="k-at" x="60.0" y="104.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="110.0" y="124.0" text-anchor="middle" style="font-size:12px">Q 块 3</text>
+<rect class="bx nm" x="60.0" y="138.0" width="100.0" height="30.0" rx="6"/>
+<rect class="bx nm" x="60.0" y="172.0" width="100.0" height="30.0" rx="6"/>
+<rect class="bx nm" x="60.0" y="206.0" width="100.0" height="30.0" rx="6"/>
+<rect class="bx nm" x="220.0" y="36.0" width="34.0" height="100.0" rx="3"/>
+<rect class="bx nm" x="670.0" y="150.0" width="100.0" height="24.0" rx="3"/>
+<rect class="bx nm" x="258.0" y="36.0" width="34.0" height="100.0" rx="3"/>
+<rect class="bx nm" x="670.0" y="178.0" width="100.0" height="24.0" rx="3"/>
+<rect class="bx nm" x="296.0" y="36.0" width="34.0" height="100.0" rx="3"/>
+<rect class="bx nm" x="670.0" y="206.0" width="100.0" height="24.0" rx="3"/>
+<rect class="k-li" x="334.0" y="36.0" width="34.0" height="100.0" rx="3"/>
+<rect class="k-li" x="670.0" y="234.0" width="100.0" height="24.0" rx="3"/>
+<rect class="bx nm" x="372.0" y="36.0" width="34.0" height="100.0" rx="3"/>
+<rect class="bx nm" x="670.0" y="262.0" width="100.0" height="24.0" rx="3"/>
+<rect class="bx nm" x="410.0" y="36.0" width="34.0" height="100.0" rx="3"/>
+<rect class="bx nm" x="670.0" y="290.0" width="100.0" height="24.0" rx="3"/>
+<text class="sm" x="351.0" y="152.0" text-anchor="middle">第 j 块</text>
+<text class="sm" x="784.0" y="251.0" text-anchor="start">第 j 块</text>
+<rect class="k-mem" x="220.0" y="180.0" width="220.0" height="120.0" rx="6"/>
+<text class="nt" x="330.0" y="204.0" text-anchor="middle" style="font-size:13px">在 SM 内部（共享内存 / 寄存器）</text>
+<text class="sm" x="234.0" y="228.0" text-anchor="start">1. S = Q块 · K块ᵀ（小块）</text>
+<text class="sm" x="234.0" y="248.0" text-anchor="start">2. 更新每行的最大值 m、分母 l</text>
+<text class="sm" x="234.0" y="268.0" text-anchor="start">3. 旧的累加 O 乘修正系数</text>
+<text class="sm" x="234.0" y="288.0" text-anchor="start">4. O += softmax 分子 · V块</text>
+<line class="ln" x1="160.0" y1="119.0" x2="220.0" y2="200.0" marker-end="url(#ah2)"/>
+<line class="ln" x1="330.0" y1="136.0" x2="330.0" y2="180.0" marker-end="url(#ah2)"/>
+<line class="ln" x1="670.0" y1="246.0" x2="440.0" y2="240.0" marker-end="url(#ah2)"/>
+<rect class="k-at" x="500.0" y="36.0" width="140.0" height="60.0" rx="6"/>
+<text class="bt" x="570.0" y="71.0" text-anchor="middle" style="font-size:13px">最后写一次 O</text>
+<line class="ln" x1="440.0" y1="190.0" x2="520.0" y2="96.0" marker-end="url(#ah2)"/>
+<text class="sm" x="450.0" y="322.0" text-anchor="middle">对每个 Q 块，j 从 1 走到最后；K、V 的每一块都只从显存读一次进来</text>
+</svg></figure>
+<p class="cap">FlashAttention 的前向。每个线程块负责一块 Q，K、V 一块块读进 SM，小块的分数只在 SM 内部存在一下就用掉。</p>
+<ul class="plain">
+  <li><b>前向</b>：每个线程块拿一块 Q（比如 128 行），沿着 K、V 一块块往前走，每走一块就算出这一小块分数、更新 m 和 l、修正并累加 O。分数块只在共享内存和寄存器里存在，从不写回显存。最后每行只多存一个数（logsumexp）给反向用。</li>
+  <li><b>反向</b>：不存 P，反向时用 Q、K 和存下的 logsumexp 把分数块重新算一遍。这是 3.02 的重算：多做一些乘法，换来不用读写 n × n 的大矩阵，反而更快。</li>
+  <li><b>效果</b>：显存从 n² 变成 n，读写显存的量大幅减少，序列越长越明显。原论文在 GPT-2 上快了约 3 倍。</li>
+</ul>
+<p><b>后续版本</b>都在追硬件：FlashAttention-2（2023）重新安排了并行方式，让序列方向也能分给多个线程块，并减少了矩阵乘以外的运算，在 A100 上快了约一倍；FlashAttention-3（2024）针对 Hopper，用 TMA 异步搬数据、让一部分 warp 搬一部分 warp 算、把 softmax 和矩阵乘错开重叠，并支持 FP8。</p>
+
+<h3 id="ours">我们前面踩过的坑</h3>
+<p>FlashAttention 的条件很具体，不满足就会退回普通实现：</p>
+<ul class="plain">
+  <li><b>2.02 的 ALiBi</b>：我们把偏置矩阵整个算出来传给 <code>scaled_dot_product_attention</code>，一个 n × n 的偏置矩阵本身就要读进来，用不上最快的路径。FlashAttention-2 后来原生支持 ALiBi，在 kernel 里现算偏置，不用读矩阵。</li>
+  <li><b>2.05 吸收后的 MLA</b>：288 维的头加"所有头共用一组 K、V"的组合，PyTorch 没有对应的快速 kernel，退回了通用实现，先把 cache 复制 8 份，16k 上下文时 763 ms 一步。改成两次矩阵乘后是 14 ms。DeepSeek 为此专门写了 FlashMLA。</li>
+</ul>
+<p>这也是 2.08 里那些新注意力（稀疏、压缩、线性）都要配专门 kernel 的原因：注意力的写法一变，现成的 FlashAttention 就用不上了。</p>
+
+<h3 id="decode">生成时：换一种切法</h3>
+<p>训练和处理 prompt 时，Q 有几千行，分成很多块，SM 都有活干。生成时每一步只有 1 个新 token，Q 只有一行，按 Q 分块只能分出很少的线程块，大部分 SM 闲着。<b>FlashDecoding</b>（2023）的办法是沿着 K、V 的长度切：把很长的 KV cache 切成几十段，每段交给一个线程块算出局部的 m、l、O，最后再用同样的修正公式合并。</p>
+<p>不过这种切法有一个副作用：同一个 token 的结果会随切成几段而在最后几位上略有不同。DeepSeek-V4 为了让结果逐位一致（3.03），放弃了这种切法，结果又碰上 3.04 讲的尾波问题。他们的办法是写两个 kernel：大部分序列每条整条放在一个 SM 上算；最后不满一轮的那些序列，用几个 SM 合算一条，并精心安排累加顺序，保证结果和第一个 kernel 逐位相同。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>普通注意力</b>要把 n × n 的分数写进显存再读出来，时间和显存都随长度平方增长。</li>
+  <li><b>在线 softmax</b>让 softmax 可以分块算、结果完全相等；<b>FlashAttention</b> 据此把两个矩阵乘和 softmax 融成一个 kernel，分数从不落到显存，反向时重算。</li>
+  <li><b>后续版本</b>追着 GPU 的新特性走；生成时改为沿 KV 切分。</li>
+  <li><b>注意力的写法一变，就要新的 kernel</b>：ALiBi、MLA、稀疏和线性注意力都是这样。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2205.14135">Dao 等，FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness，2022</a></li><li><a href="https://arxiv.org/abs/2307.08691">Dao，FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning，2023</a></li><li><a href="https://arxiv.org/abs/2407.08608">Shah 等，FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision，2024</a></li><li><a href="https://arxiv.org/abs/1805.02867">Milakov、Gimelshein，Online normalizer calculation for softmax（在线 softmax），2018</a></li><li><a href="https://crfm.stanford.edu/2023/10/12/flashdecoding.html">Dao 等，Flash-Decoding for long-context inference，2023</a></li><li><a href="https://github.com/deepseek-ai/FlashMLA">DeepSeek，FlashMLA</a></li><li><a href="https://triton-lang.org/main/getting-started/tutorials/06-fused-attention.html">Triton 教程：Fused Attention</a></li></ul>
+
+<div class="nextsec"><a href="3.04.html">上一节：3.04 矩阵乘法</a> · <a href="3.06.html">下一节：3.06 低精度</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

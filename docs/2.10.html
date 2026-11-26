@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.10 多 token 预测 · scratch2modern</title>
+<meta name="description" content="2.10：多 token 预测。并行多头和 DeepSeek 的串联 MTP 模块，以及 2026 年各模型的用法。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="2.10 多 token 预测 · scratch2modern">
+<meta property="og:description" content="2.10：多 token 预测。并行多头和 DeepSeek 的串联 MTP 模块，以及 2026 年各模型的用法。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="2.10"><ol class="subs" hidden><li><a href="#what">两种做法</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第二章 · 模型结构</div>
+<h2>2.10 多 token 预测</h2>
+<div class="summary"><div><span class="k">这一节</span>每个位置同时猜后面几个 token：训练多一份信号，推理能投机解码</div><div><span class="k">状态</span>只讲原理和前沿做法，没有做实验</div></div>
+
+<p>到现在为止，模型在每个位置只学一件事：猜下一个 token。多 token 预测（Multi-Token Prediction，MTP）让模型在每个位置同时猜后面好几个 token。它有两个用处：训练时，每个位置多了几份监督信号，迫使模型提前"想得远一点"；推理时，多猜出来的 token 可以拿来做投机解码，一步生成不止一个 token。这一节没有我们自己的实验。</p>
+
+<h3 id="what">两种做法</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 940 360" role="img" aria-label="两种多 token 预测：并行的多个头，和串联的 MTP 模块">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="ttl" x="220.0" y="20.0" text-anchor="middle">Meta（2024）：共用主干，n 个独立的头</text>
+<rect class="k-ff" x="110.0" y="280.0" width="220.0" height="34.0" rx="6"/>
+<text class="bt" x="220.0" y="302.0" text-anchor="middle" style="font-size:13px">主干（Transformer）</text>
+<rect class="bx nm" x="110.0" y="324.0" width="220.0" height="28.0" rx="6"/>
+<text class="bt" x="220.0" y="343.0" text-anchor="middle" style="font-size:13px">…  t − 1   t</text>
+<line class="ln" x1="220.0" y1="280.0" x2="80.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="k-at" x="40.0" y="180.0" width="80.0" height="34.0" rx="6"/>
+<text class="bt" x="80.0" y="202.0" text-anchor="middle" style="font-size:13px">头 1</text>
+<line class="ln" x1="80.0" y1="180.0" x2="80.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="nt" x="80.0" y="140.0" text-anchor="middle" style="font-size:13px">预测 t + 1</text>
+<line class="ln" x1="220.0" y1="280.0" x2="172.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="132.0" y="180.0" width="80.0" height="34.0" rx="6"/>
+<text class="bt" x="172.0" y="202.0" text-anchor="middle" style="font-size:13px">头 2</text>
+<line class="ln" x1="172.0" y1="180.0" x2="172.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="nt" x="172.0" y="140.0" text-anchor="middle" style="font-size:13px">预测 t + 2</text>
+<line class="ln" x1="220.0" y1="280.0" x2="264.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="224.0" y="180.0" width="80.0" height="34.0" rx="6"/>
+<text class="bt" x="264.0" y="202.0" text-anchor="middle" style="font-size:13px">头 3</text>
+<line class="ln" x1="264.0" y1="180.0" x2="264.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="nt" x="264.0" y="140.0" text-anchor="middle" style="font-size:13px">预测 t + 3</text>
+<line class="ln" x1="220.0" y1="280.0" x2="356.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="316.0" y="180.0" width="80.0" height="34.0" rx="6"/>
+<text class="bt" x="356.0" y="202.0" text-anchor="middle" style="font-size:13px">头 4</text>
+<line class="ln" x1="356.0" y1="180.0" x2="356.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="nt" x="356.0" y="140.0" text-anchor="middle" style="font-size:13px">预测 t + 4</text>
+<text class="sm" x="220.0" y="100.0" text-anchor="middle">训练时四个 loss 相加；推理时只用头 1，</text>
+<text class="sm" x="220.0" y="118.0" text-anchor="middle">其余头可以拿来做投机解码</text>
+<text class="ttl" x="700.0" y="20.0" text-anchor="middle">DeepSeek-V3（2024）：串联的 MTP 模块</text>
+<rect class="k-ff" x="500.0" y="280.0" width="160.0" height="34.0" rx="6"/>
+<text class="bt" x="580.0" y="302.0" text-anchor="middle" style="font-size:13px">主模型</text>
+<rect class="bx nm" x="500.0" y="324.0" width="160.0" height="28.0" rx="6"/>
+<text class="bt" x="580.0" y="343.0" text-anchor="middle" style="font-size:13px">位置 t 的输入</text>
+<line class="ln" x1="580.0" y1="280.0" x2="580.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="bx" x="520.0" y="180.0" width="120.0" height="34.0" rx="6"/>
+<text class="bt" x="580.0" y="202.0" text-anchor="middle" style="font-size:13px">输出层</text>
+<line class="ln" x1="580.0" y1="180.0" x2="580.0" y2="150.0" marker-end="url(#ah1)"/>
+<text class="nt" x="580.0" y="140.0" text-anchor="middle" style="font-size:13px">预测 t + 1</text>
+<path class="ln" d="M660,297 H700 V270" marker-end="url(#ah1)"/>
+<rect class="bx nm" x="690.0" y="236.0" width="220.0" height="34.0" rx="6"/>
+<text class="bt" x="800.0" y="258.0" text-anchor="middle" style="font-size:12px">合并：主模型的 h + t+1 的 embedding</text>
+<line class="ln" x1="800.0" y1="236.0" x2="800.0" y2="214.0" marker-end="url(#ah1)"/>
+<rect class="k-li" x="740.0" y="180.0" width="120.0" height="34.0" rx="6"/>
+<text class="bt" x="800.0" y="202.0" text-anchor="middle" style="font-size:12px">1 个 Transformer 块</text>
+<line class="ln" x1="800.0" y1="180.0" x2="800.0" y2="160.0" marker-end="url(#ah1)"/>
+<rect class="bx" x="740.0" y="126.0" width="120.0" height="34.0" rx="6"/>
+<text class="bt" x="800.0" y="148.0" text-anchor="middle" style="font-size:12px">输出层（共用）</text>
+<line class="ln" x1="800.0" y1="126.0" x2="800.0" y2="100.0" marker-end="url(#ah1)"/>
+<text class="nt" x="800.0" y="90.0" text-anchor="middle" style="font-size:13px">预测 t + 2</text>
+<text class="sm" x="800.0" y="330.0" text-anchor="middle">下一个模块接在它后面，预测 t + 3 …</text>
+</svg></figure>
+<p class="cap">左：Meta 的并行多头，红色的头 1 就是原来的输出层。右：DeepSeek-V3 的串联 MTP 模块，蓝色的块是额外加的。</p>
+<ul class="plain">
+  <li><b>并行的多个头</b>（Gloeckle 等，Meta，2024）：主干共用，最后接 n 个独立的输出头，第 i 个头预测 t + i。训练时 n 个 loss 相加。论文发现这在大模型、代码任务上更明显有效，推荐 n = 4；而且多出来的头可以直接用来做投机解码，生成快 3 倍左右。</li>
+  <li><b>串联的 MTP 模块</b>（DeepSeek-V3，2024）：预测 t + 2 的模块不是另起一个头，而是拿主模型在位置 t 的输出 h，再加上 t + 1 那个 token 的 embedding，过一个额外的 Transformer 块，用共用的输出层预测 t + 2。它每一步都知道前一个 token 是什么，预测保持了先后的因果关系。DeepSeek-V3 只用了 1 个模块（多预测 1 个 token），MTP 的 loss 乘一个系数加到主 loss 上，训练前期 0.3，后期 0.1。</li>
+</ul>
+<p><b>推理时怎么用。</b>DeepSeek-V3 的报告说，MTP 模块预测的第 2 个 token，被主模型验证通过的比例在 85% 到 90% 之间，用来做投机解码后每秒生成的 token 是原来的 1.8 倍。不用的时候，直接把 MTP 模块扔掉，主模型照常工作。投机解码怎么"验证"，在 3.15 里讲。</p>
+
+<h3 id="frontier">现在的大模型怎么做</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>模型</th><th>MTP</th><th>备注</th></tr></thead><tbody><tr><td>DeepSeek-V3（2024）、V4（2026）</td><td>1 个串联模块</td><td>loss 系数 0.3，学习率衰减开始后降到 0.1</td></tr><tr><td>GLM-5（2026）</td><td>1 个模块</td><td>DSA 的 indexer 在 MTP 的几次迭代间共用</td></tr><tr><td>Qwen3.5 / 3.8（2026）</td><td>1 层</td><td>—</td></tr><tr><td>Nemotron 3.5 Super（2026）</td><td>1 个模块（注意力 + MoE）</td><td>—</td></tr><tr><td>MiniMax M2.5（2026）</td><td>3 个模块</td><td>GLM-4.7、MiniMax M2.1 也是 3 个</td></tr><tr><td>Step 3.5 Flash（2026）</td><td>3 个模块</td><td>训练和推理都用</td></tr><tr><td>DeepSeek-V4.1-Flash（2026）</td><td>预训练不用</td><td>预训练之后另训一个 DSpark 草稿模型，一次猜 5 个 token</td></tr><tr><td>Kimi K2、K3</td><td>不用</td><td>—</td></tr></tbody></table></div>
+<p>数字来自各模型的 config.json 和技术报告。2026 年，MTP 已经是大多数中国开源模型的标配，主要动机是推理加速：智能体一次任务要生成很多 token，生成速度直接影响体验和成本。</p>
+<p>一个值得注意的变化：DeepSeek-V4.1-Flash 反而在预训练时去掉了 MTP，改为预训练结束后单独训练一个叫 DSpark 的草稿模块。它一次前向同时猜 5 个位置，再用一个小的"马尔可夫头"补上这几个猜测之间的依赖，并预测每个位置被接受的概率，调度器据此动态决定每个请求验证多长。训练时主模型冻结，DSpark 的梯度不传回主模型。这说明大家对 MTP 的看法在分化：它到底是"让模型学得更好的训练技巧"，还是"只是一个推理加速的草稿器"。如果是后者，就没必要让它影响主模型的预训练。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>MTP 让每个位置多猜几个 token</b>：训练时多了监督信号，推理时可以做投机解码。</li>
+  <li><b>DeepSeek 式的串联模块</b>是主流，多数模型只多猜 1 个，也有猜 3 个的。</li>
+  <li><b>2026 年出现了把它从预训练里拿出去的做法</b>（DeepSeek-V4.1-Flash 的 DSpark），只当推理加速用。</li>
+  <li>我们的模型很小，生成也不是瓶颈，这一节没有做实验。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2404.19737">Gloeckle 等，Better & Faster Large Language Models via Multi-token Prediction，2024</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（2.2 节 MTP；5.4.3 节推理加速），2024</a></li><li><a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf">DeepSeek-AI，DeepSeek-V4.1-Flash 技术报告（2.4.3 节 DSpark），2026</a></li><li><a href="https://magazine.sebastianraschka.com/p/a-dream-of-spring-for-open-weight">Raschka，A Dream of Spring for Open-Weight LLMs（Step 3.5 Flash 的 MTP-3），2026</a></li><li><a href="https://arxiv.org/abs/2211.17192">Leviathan 等，Fast Inference from Transformers via Speculative Decoding，2023</a></li></ul>
+
+<div class="nextsec"><a href="2.09.html">上一节：2.09 长上下文</a> · <a href="2.11.html">下一节：2.11 回顾</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

@@ -223,3 +223,43 @@ pre.solo { margin: 4px 0 16px; }
 .chlist .row.sec, .chlist .row.head { grid-template-columns: 90px 160px minmax(0, 1fr) 190px; }
 @media (max-width: 640px) { .endcard { grid-template-columns: 1fr; } .chlist .row.sec, .chlist .row.head { grid-template-columns: 56px minmax(0, 1fr); gap: 2px 12px; } .chlist .row.sec p, .chlist .row.sec .st, .chlist .row.head p, .chlist .row.head .st { grid-column: 2; text-align: left; } }
 @media (max-width: 640px) { .home-hero .chart .plab { font-size: 18px; } .home-hero .chart .tick { font-size: 14px; } }
+
+/* 第二、三章：表格、资料列表、实物照片、结构图的分类色 */
+.tblwrap { overflow-x: auto; margin: 4px 0 18px; }
+table.tbl { border-collapse: collapse; font-size: 14px; line-height: 1.6; min-width: 100%; }
+table.tbl th, table.tbl td { border-bottom: 1px solid var(--line); padding: 6px 12px 6px 0; text-align: left; vertical-align: top; }
+table.tbl th { color: var(--muted); font-weight: 600; font-size: 13px; white-space: nowrap; }
+table.tbl td:first-child { white-space: nowrap; font-weight: 600; }
+table.tbl tr.me td { color: var(--accent); }
+ul.refs li { font-size: 14px; color: var(--fg-2); }
+.photo { margin: 8px 0 6px; max-width: 760px; }
+.photo img { width: 100%; height: auto; display: block; border-radius: 6px; border: 1px solid var(--line); }
+.note { border-left: 3px solid var(--line); padding: 2px 0 2px 14px; color: var(--fg-2); font-size: 15px; margin: 6px 0 16px; }
+.wide-fig { max-width: 980px; margin: 8px 0 6px; }
+.arch .k-at { fill: var(--k-at); stroke: var(--k-at-s); }
+.arch .k-li { fill: var(--k-li); stroke: var(--k-li-s); }
+.arch .k-ff { fill: var(--k-ff); stroke: var(--k-ff-s); }
+.arch .k-mo { fill: var(--k-mo); stroke: var(--k-mo-s); }
+.arch .k-nm { fill: var(--k-nm); stroke: var(--k-nm-s); }
+.arch .k-mem { fill: var(--k-mem); stroke: var(--k-mem-s); }
+.arch .k-at, .arch .k-li, .arch .k-ff, .arch .k-mo, .arch .k-nm, .arch .k-mem { stroke-width: 1.2; }
+.arch .sm { fill: var(--fg-2); font-size: 12px; }
+.arch .ttl { fill: var(--fg); font-size: 14px; font-weight: 700; }
+.arch .acc { stroke: var(--accent); stroke-width: 1.6; fill: none; }
+.arch .accf { fill: var(--accent); }
+.arch .thin { stroke: var(--line); stroke-width: 1; fill: none; }
+.arch { max-width: 100%; }
+.arch.w560 { max-width: 560px; }
+:root { --k-at: #f6e3dc; --k-at-s: #c8735a; --k-li: #dfe8f5; --k-li-s: #5b7fb8; --k-ff: #e6efdf; --k-ff-s: #6f9a55;
+        --k-mo: #efe6f3; --k-mo-s: #8a63a3; --k-nm: #f1efe8; --k-nm-s: #b9b3a5; --k-mem: #f7efd9; --k-mem-s: #b8963e; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --k-at: #4a2f27; --k-at-s: #d2896f; --k-li: #26334a; --k-li-s: #7f9fd6; --k-ff: #2c3a26; --k-ff-s: #8fb873;
+  --k-mo: #3a2c42; --k-mo-s: #b08ac8; --k-nm: #2b2a26; --k-nm-s: #6d685e; --k-mem: #3f3522; --k-mem-s: #cfae5c; } }
+:root[data-theme="dark"] {
+  --k-at: #4a2f27; --k-at-s: #d2896f; --k-li: #26334a; --k-li-s: #7f9fd6; --k-ff: #2c3a26; --k-ff-s: #8fb873;
+  --k-mo: #3a2c42; --k-mo-s: #b08ac8; --k-nm: #2b2a26; --k-nm-s: #6d685e; --k-mem: #3f3522; --k-mem-s: #cfae5c; }
+.chart .dot { fill: var(--chart-raw); stroke: var(--fg-2); stroke-width: 1; }
+.chart .dot.me { fill: var(--accent); stroke: var(--accent); }
+.side .ch.other { margin: 16px 0 0; }
+.side .ch.other a { color: var(--muted); font-weight: 600; }
+.side ol + .ch.other, .side .ch.other + .ch.other { margin-top: 10px; }

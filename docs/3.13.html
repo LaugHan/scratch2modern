@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.13 大集群 · scratch2modern</title>
+<meta name="description" content="3.13：大集群。服务器和网络的层级，各种并行怎么摆，故障、检查点和有效训练时间。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.13 大集群 · scratch2modern">
+<meta property="og:description" content="3.13：大集群。服务器和网络的层级，各种并行怎么摆，故障、检查点和有效训练时间。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.13"><ol class="subs" hidden><li><a href="#topo">集群长什么样</a></li><li><a href="#runs">几次真实的训练</a></li><li><a href="#fail">总有东西在坏</a></li><li><a href="#power">新的瓶颈：电和散热</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.13 大集群</h2>
+<div class="summary"><div><span class="k">这一节</span>几千张卡怎么连、各种并行怎么摆、怎么连续跑几个月</div><div><span class="k">要点</span>通信越频繁越放里层；没有标准组合；靠异步检查点和自动替换和故障共存</div></div>
+
+<p>前面几节的每一种并行都只解决一个问题。真正训练一个前沿模型，要在几千张卡上把它们组合起来，还要对付一件在几张卡上根本不会遇到的事：<b>总有东西在坏</b>。这一节讲集群的结构、各种并行怎么摆，以及怎么让几千张卡连续跑几个月。这一节没有我们自己的实验。</p>
+
+<h3 id="topo">集群长什么样</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 360" role="img" aria-label="一个训练集群的层级">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="grp" x="20.0" y="20.0" width="260.0" height="200.0" rx="6"/>
+<text class="nt" x="150.0" y="40.0" text-anchor="middle" style="font-size:13px">一台服务器：8 张卡</text>
+<rect class="k-ff" x="36.0" y="56.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="61.0" y="81.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="94.0" y="56.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="119.0" y="81.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="152.0" y="56.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="177.0" y="81.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="210.0" y="56.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="235.0" y="81.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="36.0" y="112.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="61.0" y="137.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="94.0" y="112.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="119.0" y="137.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="152.0" y="112.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="177.0" y="137.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-ff" x="210.0" y="112.0" width="50.0" height="40.0" rx="6"/>
+<text class="bt" x="235.0" y="137.0" text-anchor="middle" style="font-size:11px">GPU</text>
+<rect class="k-at" x="36.0" y="172.0" width="224.0" height="30.0" rx="6"/>
+<text class="bt" x="148.0" y="192.0" text-anchor="middle" style="font-size:11px">NVLink 交换芯片：卡之间 450 GB/s</text>
+<rect class="grp" x="330.0" y="20.0" width="550.0" height="200.0" rx="6"/>
+<text class="nt" x="605.0" y="40.0" text-anchor="middle" style="font-size:13px">几百、几千台服务器：用 InfiniBand / 以太网连起来</text>
+<rect class="bx nm" x="350.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="378.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="416.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="444.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="482.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="510.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="548.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="576.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="614.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="642.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="680.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="708.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="746.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="774.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="bx nm" x="812.0" y="160.0" width="56.0" height="40.0" rx="6"/>
+<text class="bt" x="840.0" y="185.0" text-anchor="middle" style="font-size:10px">服务器</text>
+<rect class="k-li" x="370.0" y="90.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="420.0" y="110.0" text-anchor="middle" style="font-size:11px">交换机</text>
+<line class="thin" x1="420.0" y1="120.0" x2="378.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="444.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="510.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="576.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="642.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="708.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="774.0" y2="160.0"/>
+<line class="thin" x1="420.0" y1="120.0" x2="840.0" y2="160.0"/>
+<rect class="k-li" x="500.0" y="90.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="550.0" y="110.0" text-anchor="middle" style="font-size:11px">交换机</text>
+<line class="thin" x1="550.0" y1="120.0" x2="378.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="444.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="510.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="576.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="642.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="708.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="774.0" y2="160.0"/>
+<line class="thin" x1="550.0" y1="120.0" x2="840.0" y2="160.0"/>
+<rect class="k-li" x="630.0" y="90.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="680.0" y="110.0" text-anchor="middle" style="font-size:11px">交换机</text>
+<line class="thin" x1="680.0" y1="120.0" x2="378.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="444.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="510.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="576.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="642.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="708.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="774.0" y2="160.0"/>
+<line class="thin" x1="680.0" y1="120.0" x2="840.0" y2="160.0"/>
+<rect class="k-li" x="760.0" y="90.0" width="100.0" height="30.0" rx="6"/>
+<text class="bt" x="810.0" y="110.0" text-anchor="middle" style="font-size:11px">交换机</text>
+<line class="thin" x1="810.0" y1="120.0" x2="378.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="444.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="510.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="576.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="642.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="708.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="774.0" y2="160.0"/>
+<line class="thin" x1="810.0" y1="120.0" x2="840.0" y2="160.0"/>
+<text class="sm" x="605.0" y="72.0" text-anchor="middle">每张卡一条网线（约 50 GB/s），各连到不同的交换机</text>
+<rect class="bx nm" x="20.0" y="250.0" width="860.0" height="96.0" rx="6"/>
+<text class="nt" x="450.0" y="272.0" text-anchor="middle" style="font-size:13px">各种并行怎么放：通信越频繁，越放在带宽高的地方</text>
+<rect class="k-at" x="36.0" y="290.0" width="200.0" height="44.0" rx="6"/>
+<text class="bt" x="136.0" y="309.0" text-anchor="middle" style="font-size:12px">张量并行、专家并行</text>
+<text class="bs" x="136.0" y="325.0" text-anchor="middle">服务器内（NVLink）</text>
+<rect class="k-mo" x="248.0" y="290.0" width="200.0" height="44.0" rx="6"/>
+<text class="bt" x="348.0" y="309.0" text-anchor="middle" style="font-size:12px">上下文并行</text>
+<text class="bs" x="348.0" y="325.0" text-anchor="middle">服务器内或相邻服务器</text>
+<rect class="k-li" x="460.0" y="290.0" width="200.0" height="44.0" rx="6"/>
+<text class="bt" x="560.0" y="309.0" text-anchor="middle" style="font-size:12px">流水线并行</text>
+<text class="bs" x="560.0" y="325.0" text-anchor="middle">跨服务器</text>
+<rect class="k-ff" x="672.0" y="290.0" width="200.0" height="44.0" rx="6"/>
+<text class="bt" x="772.0" y="309.0" text-anchor="middle" style="font-size:12px">数据并行 / ZeRO</text>
+<text class="bs" x="772.0" y="325.0" text-anchor="middle">最外层，跨整个集群</text>
+</svg></figure>
+<p class="cap">示意。数字是 H100 一代的典型配置。</p>
+<ul class="plain">
+  <li><b>服务器内</b>：一台服务器通常 8 张卡，用 NVLink 和交换芯片全互联，任意两张卡之间都是几百 GB/s。B200 一代的 GB200 NVL72 把一个机柜的 72 张卡连成一个 NVLink 整体。</li>
+  <li><b>服务器之间</b>：用 InfiniBand 或高速以太网（RoCE）。常见的"按轨道"（rail-optimized）连法：每台服务器里编号相同的卡连到同一组交换机上，比如所有服务器的 0 号卡在一组。这正是 3.12 里 DeepSeek-V3 让 token "先发到目标服务器上编号相同的卡"的原因：走同一条轨道最快。</li>
+  <li><b>带宽一级比一级低</b>：卡内的显存几 TB/s，服务器内 NVLink 几百 GB/s，跨服务器每张卡几十 GB/s。</li>
+</ul>
+<p>所以各种并行的摆法几乎是固定的：<b>通信最频繁的放在最快的连接上</b>。张量并行每层通信好几次，只能放在服务器内；专家并行的 all-to-all 量大，也尽量放在服务器内或很少几台之间；流水线并行只在段的交界处传激活，可以跨服务器；数据并行每一步才同步一次梯度，放在最外层。</p>
+
+<h3 id="runs">几次真实的训练</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>训练</th><th>硬件</th><th>规模</th><th>公开的数字</th></tr></thead><tbody><tr><td>DeepSeek-V3 预训练（2024）</td><td>H800</td><td>2048 张</td><td>266.4 万 GPU 小时；16 路流水线、64 路专家并行（跨 8 台）、ZeRO-1，不用张量并行</td></tr><tr><td>Mistral Large 4 预训练（2026）</td><td>GB200</td><td>3840 张</td><td>45 天、415 万 GPU 小时；MFU 36%，有效训练时间占 94.1%；ZeRO-2</td></tr><tr><td>Gemma 4 31B 预训练（2026）</td><td>TPU v6e</td><td>10240 片</td><td>按数据 16 份、按序列 16 份、复制 40 份</td></tr><tr><td>Nemotron 3.5 Super 长上下文阶段（2026）</td><td>GB300</td><td>—</td><td>16 路上下文并行、8 路张量并行、64 路专家并行</td></tr></tbody></table></div>
+<p>表里的数字都来自技术报告。可以看到，同样是前沿模型，组合方式各不相同：DeepSeek-V3 不用张量并行，Nemotron 用；Google 用的是自己的 TPU，切分方式也是另一套。没有标准答案，取决于模型的结构（稠密还是 MoE、注意力怎么做）、硬件的拓扑和团队自己的框架。</p>
+
+<h3 id="fail">总有东西在坏</h3>
+<p>几千张卡、几万根网线、几十天，硬件出问题是常态：GPU 报错、显存出现坏位、网卡掉线、某台机器突然变慢、存储卡住。更麻烦的是<b>静默错误</b>：硬件算错了但没报错，loss 慢慢变得不对。应对的办法：</p>
+<ul class="plain">
+  <li><b>定期存检查点</b>：每隔一段时间把参数和优化器状态存下来，出错就从最近的检查点重来。几千张卡的状态有几十 TB，存一次要很久，所以要<b>异步</b>存：先快速拷到 CPU 内存，训练继续跑，后台慢慢写到存储里。</li>
+  <li><b>快速发现、快速替换</b>：监控每张卡的速度、温度、报错和 loss 里的 NaN，发现坏机器就踢掉、换上备用的，从检查点恢复。Mistral Large 4 的报告提到他们专门做了检测离群情况的工具（CPU 卡住、出现 NaN、网络存储变慢等），把数据加载、存检查点、记录指标都改成异步，尽量不影响训练本身。</li>
+  <li><b>衡量</b>：<b>有效训练时间</b>（goodput）是真正在推进训练的时间占总时间的比例，扣掉故障、重启、重算丢掉的步数。Mistral Large 4 是 94.1%。</li>
+  <li><b>不只是训练</b>：DeepSeek-V4 的集群用全局的抢占式调度，任何任务随时可能被高优先级任务挤掉；强化学习里生成数据的服务为此记下每个请求已经生成的每一个 token，被抢占时连同 KV cache 一起存下，恢复时从断点接着生成。</li>
+</ul>
+
+<h3 id="power">新的瓶颈：电和散热</h3>
+<p>DeepSeek-V4 的报告提到一个过去不太被注意的问题：kernel 融合得越彻底，计算、显存、网络同时满负荷工作，<b>功耗</b>就成了限制，GPU 会因为功耗墙降频。他们建议以后的硬件给"同时满载"留足功耗余量。我们这张卡的功耗上限是 285 W，H100 是 700 W，一个上万张卡的集群要几十兆瓦的电。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>集群是分层的</b>：服务器内 NVLink 快，服务器间网络慢；通信越频繁的并行越要放在里层。</li>
+  <li><b>组合没有标准答案</b>：DeepSeek-V3 是流水线 + 专家并行 + ZeRO-1，不用张量并行；Gemma 4 在 TPU 上按数据和序列切。</li>
+  <li><b>大规模训练要和故障共存</b>：异步检查点、自动发现和替换坏机器，用有效训练时间衡量，前沿能做到 94% 左右。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（3.1、3.2 节集群和训练框架），2024</a></li><li><a href="https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf">Mistral AI，Mistral Large 4 技术报告（2.3 节训练），2026</a></li><li><a href="https://arxiv.org/abs/2607.02770">Gemma Team，Gemma 4 技术报告（表 2 训练基础设施），2026</a></li><li><a href="https://arxiv.org/abs/2606.19348">DeepSeek-AI，DeepSeek-V4 技术报告（给硬件的建议、5.2.3 节可抢占的生成服务），2026</a></li><li><a href="https://arxiv.org/abs/2402.15627">Jiang 等，MegaScale: Scaling Large Language Model Training to More Than 10,000 GPUs，2024</a></li><li><a href="https://github.com/stas00/ml-engineering">Stas Bekman，Machine Learning Engineering Open Book（硬件、网络、故障排查）</a></li></ul>
+
+<div class="nextsec"><a href="3.12.html">上一节：3.12 专家并行</a> · <a href="3.14.html">下一节：3.14 推理（上）</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>

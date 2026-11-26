@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.15 推理（下） · scratch2modern</title>
+<meta name="description" content="3.15：推理（下）。投机解码、预填充和生成分开部署，以及 DeepSeek-V3 这样的超大 MoE 怎么部署。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="3.15 推理（下） · scratch2modern">
+<meta property="og:description" content="3.15：推理（下）。投机解码、预填充和生成分开部署，以及 DeepSeek-V3 这样的超大 MoE 怎么部署。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="3.15"><ol class="subs" hidden><li><a href="#spec">投机解码</a></li><li><a href="#pd">预填充和生成分开</a></li><li><a href="#moe">超大 MoE 怎么部署</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第三章 · Infra</div>
+<h2>3.15 推理（下）</h2>
+<div class="summary"><div><span class="k">这一节</span>一步出好几个 token；预填充和生成分开；超大 MoE 的部署</div><div><span class="k">要点</span>投机解码利用闲着的算力且分布不变；DeepSeek-V3 生成时每张卡只放 1 个专家</div></div>
+
+<p>3.14 的结论是：生成阶段被显存带宽卡住，靠大批量来摊薄读参数的成本。可是批量再大，每个用户看到的打字速度也快不了，因为每一步还是只出一个 token。这一节讲三件更进一步的事：一步出好几个 token 的投机解码，把预填充和生成拆开部署，以及超大 MoE 模型怎么部署。这一节没有我们自己的实验。</p>
+
+<h3 id="spec">投机解码</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 250" role="img" aria-label="投机解码：小模型先猜几个，大模型一次验证">
+<defs><marker id="ah1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<text class="nt" x="20.0" y="24.0" text-anchor="start" style="font-size:13px">1. 草稿：小模型（或 MTP 模块）很快地猜出 4 个 token</text>
+<rect class="k-li" x="40.0" y="36.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="75.0" y="56.0" text-anchor="middle" style="font-size:13px">the</text>
+<rect class="k-li" x="120.0" y="36.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="155.0" y="56.0" text-anchor="middle" style="font-size:13px">cat</text>
+<rect class="k-li" x="200.0" y="36.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="235.0" y="56.0" text-anchor="middle" style="font-size:13px">sat</text>
+<rect class="k-li" x="280.0" y="36.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="315.0" y="56.0" text-anchor="middle" style="font-size:13px">on</text>
+<text class="nt" x="20.0" y="100.0" text-anchor="start" style="font-size:13px">2. 验证：大模型把这 4 个一起读进去，一次前向就得到 5 个位置各自的预测</text>
+<rect class="k-ff" x="40.0" y="112.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="75.0" y="132.0" text-anchor="middle" style="font-size:13px">the</text>
+<rect class="k-ff" x="120.0" y="112.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="155.0" y="132.0" text-anchor="middle" style="font-size:13px">cat</text>
+<rect class="k-ff" x="200.0" y="112.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="235.0" y="132.0" text-anchor="middle" style="font-size:13px">sat</text>
+<rect class="k-at" x="280.0" y="112.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="315.0" y="132.0" text-anchor="middle" style="font-size:13px">on</text>
+<text class="sm" x="370.0" y="132.0" text-anchor="start">前 3 个和大模型自己会选的一致，接受；第 4 个不一致</text>
+<text class="nt" x="20.0" y="176.0" text-anchor="start" style="font-size:13px">3. 结果：这一步得到 3 个被接受的 token，再加上大模型在第 4 个位置给出的正确 token，一共 4 个</text>
+<rect class="k-ff" x="40.0" y="190.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="75.0" y="210.0" text-anchor="middle" style="font-size:13px">the</text>
+<rect class="k-ff" x="120.0" y="190.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="155.0" y="210.0" text-anchor="middle" style="font-size:13px">cat</text>
+<rect class="k-ff" x="200.0" y="190.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="235.0" y="210.0" text-anchor="middle" style="font-size:13px">sat</text>
+<rect class="k-mo" x="280.0" y="190.0" width="70.0" height="30.0" rx="6"/>
+<text class="bt" x="315.0" y="210.0" text-anchor="middle" style="font-size:13px">down</text>
+<text class="sm" x="370.0" y="210.0" text-anchor="start">大模型只做了 1 次前向，却前进了 4 个 token</text>
+</svg></figure>
+<p class="cap">示意。验证时大模型的一次前向和预填充一样，同时算出所有位置的预测。</p>
+<p>关键在于：生成时大模型被带宽卡住，算力是闲着的。<b>一次前向算 1 个位置和算 5 个位置，时间几乎一样</b>，因为时间都花在读参数上。于是可以让一个很便宜的"草稿模型"先猜几个 token，大模型一次前向把它们全部验证：前面猜对的全收下，第一个猜错的位置用大模型自己的预测替换。猜得越准，平均每次前向前进的 token 越多。</p>
+<p>验证规则是精心设计的（按概率接受或拒绝，被拒绝时从修正过的分布里重新抽样），保证最终生成的文本和大模型自己一个个生成的<b>分布完全相同</b>，不是近似。所以投机解码是纯粹的加速，不影响质量。</p>
+<p><b>草稿从哪来</b>：</p>
+<ul class="plain">
+  <li><b>一个小模型</b>：同一家族里的小模型，比如 NVIDIA 为 Qwen3.8-27B 发布了专门的小草稿模型。</li>
+  <li><b>EAGLE 一类</b>：不单独训练一个完整的小模型，而是在大模型的隐藏状态上接一个很小的网络来猜下一个 token。DeepSeek 在 2026 年也开源了一批给 Qwen3、Gemma 4 用的 EAGLE-3 草稿模块。</li>
+  <li><b>模型自带的 MTP 模块</b>（2.10）：DeepSeek-V3 的 MTP 第 2 个 token 被接受的比例在 85% 到 90%，生成速度是原来的 1.8 倍；Nemotron 3.5 在预训练开始前就专门为"递归的投机解码"准备了 MTP 头。</li>
+  <li><b>专门的草稿模块</b>：DeepSeek-V4.1-Flash 的 DSpark 一次猜 5 个位置，并预测每个位置被接受的概率，调度器按当前的系统负载动态决定每个请求验证多长（2.10）。负载低时多猜一些，换低延迟；负载高时少猜一些，免得浪费算力。</li>
+</ul>
+
+<h3 id="pd">预填充和生成分开</h3>
+<figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 900 220" role="img" aria-label="预填充和生成分开部署">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="ahd"/></marker></defs>
+<rect class="bx nm" x="20.0" y="60.0" width="180.0" height="60.0" rx="6"/>
+<text class="bt" x="110.0" y="95.0" text-anchor="middle" style="font-size:14px">新请求</text>
+<line class="ln" x1="200.0" y1="90.0" x2="260.0" y2="90.0" marker-end="url(#ah2)"/>
+<rect class="k-at" x="260.0" y="30.0" width="240.0" height="120.0" rx="6"/>
+<text class="bt" x="380.0" y="60.0" text-anchor="middle">预填充集群</text>
+<text class="sm" x="380.0" y="86.0" text-anchor="middle">大块计算，被算力卡住</text>
+<text class="sm" x="380.0" y="106.0" text-anchor="middle">按"首 token 时间"优化</text>
+<line class="acc" x1="500.0" y1="90.0" x2="600.0" y2="90.0" marker-end="url(#ah2)"/>
+<text class="sm" x="550.0" y="80.0" text-anchor="middle">KV cache</text>
+<rect class="k-li" x="600.0" y="30.0" width="260.0" height="120.0" rx="6"/>
+<text class="bt" x="730.0" y="60.0" text-anchor="middle">生成集群</text>
+<text class="sm" x="730.0" y="86.0" text-anchor="middle">大批量，被显存带宽卡住</text>
+<text class="sm" x="730.0" y="106.0" text-anchor="middle">按"每 token 间隔"优化</text>
+<text class="sm" x="450.0" y="190.0" text-anchor="middle">两种负载互不干扰，各自用最合适的并行方式和卡数；代价是要把 KV cache 从一边传到另一边</text>
+</svg></figure>
+<p class="cap">示意。</p>
+<p>3.14 说过，预填充被算力卡住、生成被带宽卡住，它们混在同一批卡上会互相干扰：一个长 prompt 的预填充会让所有正在生成的请求卡一下。于是很多系统把它们<b>分开部署</b>（DistServe、Kimi 的 Mooncake，2024）：一组卡专门做预填充，一组卡专门做生成，预填充算出的 KV cache 通过高速网络传给生成那边。两边可以用不同的卡数、不同的并行方式，各自按自己的指标优化。Mooncake 更进一步，以 KV cache 为中心来设计整个服务，把 KV cache 存在各台机器的 CPU 内存和 SSD 组成的大缓存池里，尽量复用。</p>
+
+<h3 id="moe">超大 MoE 怎么部署</h3>
+<p>DeepSeek-V3 的报告给出了一个完整的例子，正好也是预填充和生成分开的：</p>
+<ul class="plain">
+  <li><b>预填充</b>：最小部署单元是 4 台机器、32 张卡。注意力部分 4 路张量并行加序列并行，再 8 路数据并行；MoE 部分 32 路专家并行，让每个专家一次能处理足够多的 token。同时处理两个计算量相近的微批，一个在算的时候另一个在通信。另外放 32 个冗余专家，每 10 分钟左右按统计重新安排，平衡各卡的负载（3.12）。</li>
+  <li><b>生成</b>：最小部署单元是 40 台机器、320 张卡。MoE 部分 320 路专家并行，<b>每张卡只放 1 个专家</b>，其中 64 张卡放冗余专家和共享专家。生成时每步只有很少的 token，专家必须分得很开，每张卡读的参数才少，才能快。</li>
+</ul>
+<p>这就是为什么前沿 MoE 模型的推理成本可以很低：每个 token 只激活几百亿参数，而每张卡只负责很少几个专家，读参数的量被摊得很薄。代价是一套部署就要几百张卡，只有请求量足够大时才划算。</p>
+<p>另一个公开的数字：Nemotron 3.5 Super（1200 亿参数、每个 token 激活 120 亿）在单张 GB200 上，保证每个用户每秒至少 50 个 token 时，每张卡每秒能输出约 4856 个 token。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li><b>投机解码</b>利用生成时闲着的算力：草稿先猜、大模型一次验证，分布完全不变。草稿可以来自小模型、EAGLE、MTP 或专门的模块。</li>
+  <li><b>预填充和生成分开部署</b>，各自优化，代价是传 KV cache。</li>
+  <li><b>超大 MoE 的推理</b>靠把专家分得很开（DeepSeek-V3 生成时每卡 1 个专家），几百张卡一套部署。</li>
+</ul>
+
+<h3 id="refs">资料</h3>
+<ul class="plain refs"><li><a href="https://arxiv.org/abs/2211.17192">Leviathan 等，Fast Inference from Transformers via Speculative Decoding，2023</a></li><li><a href="https://arxiv.org/abs/2503.01840">Li 等，EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test，2025</a></li><li><a href="https://arxiv.org/abs/2401.09670">Zhong 等，DistServe: Disaggregating Prefill and Decoding for Goodput-optimized LLM Serving，2024</a></li><li><a href="https://arxiv.org/abs/2407.00079">Qin 等，Mooncake: A KVCache-centric Disaggregated Architecture for LLM Serving，2024</a></li><li><a href="https://arxiv.org/abs/2412.19437">DeepSeek-AI，DeepSeek-V3 Technical Report（3.4 节推理和部署），2024</a></li><li><a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf">DeepSeek-AI，DeepSeek-V4.1-Flash 技术报告（DSpark），2026</a></li><li><a href="https://research.nvidia.com/labs/nemotron/files/NVIDIA-Nemotron-3.5-Super-and-Lightning-Technical-Report.pdf">NVIDIA，Nemotron 3.5 Super and Lightning 技术报告，2026</a></li></ul>
+
+<div class="nextsec"><a href="3.14.html">上一节：3.14 推理（上）</a> · <a href="3.16.html">下一节：3.16 回顾</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+</body>
+</html>
