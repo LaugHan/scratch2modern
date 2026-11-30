@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>2.08 局部注意力与线性注意力 · scratch2modern</title>
-<meta name="description" content="2.08：局部窗口、稀疏、压缩和线性注意力，以及 2026 年各模型怎么混搭。">
+<meta name="description" content="2.08：局部窗口、稀疏、压缩和线性注意力，2026 年各模型怎么混搭，以及我们的实验。">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="2.08 局部注意力与线性注意力 · scratch2modern">
-<meta property="og:description" content="2.08：局部窗口、稀疏、压缩和线性注意力，以及 2026 年各模型怎么混搭。">
+<meta property="og:description" content="2.08：局部窗口、稀疏、压缩和线性注意力，2026 年各模型怎么混搭，以及我们的实验。">
 <meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
@@ -26,14 +26,14 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <body>
 <header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
 <div class="wrap layout">
-<aside class="side" id="side" data-cur="2.08"><ol class="subs" hidden><li><a href="#what">四条路</a></li><li><a href="#linear">线性注意力</a></li><li><a href="#frontier">现在的大模型怎么搭</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<aside class="side" id="side" data-cur="2.08"><ol class="subs" hidden><li><a href="#what">四条路</a></li><li><a href="#linear">线性注意力</a></li><li><a href="#frontier">现在的大模型怎么搭</a></li><li><a href="#ours">我们的实验</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
 <main class="content">
 <section>
 <div class="ch-intro">第二章 · 模型结构</div>
 <h2>2.08 局部注意力与线性注意力</h2>
-<div class="summary"><div><span class="k">这一节</span>让大部分层不做全注意力：局部窗口、稀疏、压缩、线性注意力</div><div><span class="k">状态</span>只讲原理和前沿做法；上下文 1024 体现不出差别，没有做实验</div></div>
+<div class="summary"><div><span class="k">这一节</span>让大部分层不做全注意力：局部窗口、稀疏、压缩、线性注意力</div><div><span class="k">结果</span>8 层全换成局部窗口会掉（3.588 对 3.531），3:1 混搭不掉；Gated DeltaNet 3:1 最低（3.489），但参数多 8%</div></div>
 
-<p>到 2.05 为止，我们一直默认每一层都是"全注意力"：每个 token 看前面所有的 token。上下文长度为 n 时，打分要算 n² 次，KV cache 要存 n 份。2.04 说过，上下文到几万时注意力打分就超过 MLP，成了最贵的部分；而 2025、2026 年的智能体动辄要读几十万、上百万个 token。这一节讲大模型怎么<b>让大部分层不做全注意力</b>。这一节没有我们自己的实验。</p>
+<p>到 2.05 为止，我们一直默认每一层都是"全注意力"：每个 token 看前面所有的 token。上下文长度为 n 时，打分要算 n² 次，KV cache 要存 n 份。2.04 说过，上下文到几万时注意力打分就超过 MLP，成了最贵的部分；而 2025、2026 年的智能体动辄要读几十万、上百万个 token。这一节讲大模型怎么<b>让大部分层不做全注意力</b>，最后在我们的模型上比局部窗口和线性注意力。</p>
 
 <h3 id="what">四条路</h3>
 <figure style="margin:0" class="wide-fig"><svg class="arch chart" viewBox="0 0 900 225" role="img" aria-label="四种注意力：每个 query 看哪些 key">
@@ -1266,12 +1266,55 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <p>上下文越长，混合结构省得越多，到 100 万时 5:1 的局部 + 全局只要全注意力的六分之一，3:1 的线性 + 全局只要四分之一，剩下的几乎全是那些全注意力层。DeepSeek-V4 这种"全注意力层本身也压缩"的做法，再往下砍了一大截。</p>
 <p><b>训练怎么做。</b>线性注意力写成递推形式时只能一个 token 一个 token 地算，GPU 用不满。实际训练用"分块"的写法：块内像普通注意力一样并行算，块与块之间才传递状态。这需要专门的 kernel（比如 flash-linear-attention 这个库），也是线性注意力晚了好几年才被大模型采用的原因之一。第三章会讲 GPU 为什么喜欢大块的并行计算。</p>
 
+<h3 id="ours">我们的实验</h3>
+<p>模型是 2.06 的结论（RoPE、Llama 写法的 norm、SwiGLU、GQA-2、512 × 8、共享 embedding，val loss 3.531），只换每层的注意力。两类做法各比两种用法：8 层全换，以及 3:1 混搭（第 3、7 层保留全注意力，和 Qwen3.5、Kimi 一样）。</p>
+<ul class="plain">
+  <li><b>局部窗口</b>：窗口 128，是上下文的 1/8。</li>
+  <li><b>线性注意力</b>：只衰减（每个头一个衰减系数，和 Mamba-2 同一类）和 Gated DeltaNet 两种，都带核长 4 的短卷积和输出门。训练用块长 64 的分块写法，纯 PyTorch 实现；一个 token 一个 token 递推生成的结果和整段一起算的结果逐个对过，完全一致。</li>
+</ul>
+<p>有一点要先说明：线性注意力层的 K、V 每个头一份，还多一个输出门，参数是全注意力层的两倍，所以线性的几组总参数多 8% 到 11%（51.9M、53.3M 对 47.9M），我们没有去对齐。</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 254" role="img" aria-label="局部窗口和线性注意力的 val loss">
+<line class="grid" x1="210.0" x2="210.0" y1="10" y2="214"/><text class="tick" x="210.0" y="230" text-anchor="middle">3.45</text>
+<line class="grid" x1="333.3" x2="333.3" y1="10" y2="214"/><text class="tick" x="333.3" y="230" text-anchor="middle">3.50</text>
+<line class="grid" x1="456.7" x2="456.7" y1="10" y2="214"/><text class="tick" x="456.7" y="230" text-anchor="middle">3.55</text>
+<line class="grid" x1="580.0" x2="580.0" y1="10" y2="214"/><text class="tick" x="580.0" y="230" text-anchor="middle">3.60</text>
+<text class="lab" x="200" y="32" text-anchor="end">全注意力（基线）</text>
+<rect class="bar1" x="210" y="16" width="199.1" height="22" rx="3"/>
+<text class="val" x="417.1" y="32">3.531</text>
+<text class="lab" x="200" y="66" text-anchor="end">局部窗口 × 8</text>
+<rect class="bar1" x="210" y="50" width="339.7" height="22" rx="3"/>
+<text class="val" x="557.7" y="66">3.588</text>
+<text class="lab" x="200" y="100" text-anchor="end">局部窗口 3:1</text>
+<rect class="bar1" x="210" y="84" width="208.4" height="22" rx="3"/>
+<text class="val" x="426.4" y="100">3.534</text>
+<text class="lab" x="200" y="134" text-anchor="end">只衰减线性 × 8</text>
+<rect class="bar1" x="210" y="118" width="142.8" height="22" rx="3"/>
+<text class="val" x="360.8" y="134">3.508</text>
+<text class="lab" x="200" y="168" text-anchor="end">Gated DeltaNet × 8</text>
+<rect class="bar1" x="210" y="152" width="127.5" height="22" rx="3"/>
+<text class="val" x="345.5" y="168">3.502</text>
+<text class="lab" x="200" y="202" text-anchor="end">Gated DeltaNet 3:1</text>
+<rect class="bar2" x="210" y="186" width="96.7" height="22" rx="3"/>
+<text class="val" x="314.7" y="202">3.489</text>
+</svg></figure>
+<p class="cap">训练 16384 步的验证集 loss（越低越好）。Gated DeltaNet 3:1 为 51.9M 参数，另外两组线性为 53.3M，其余都是 47.9M。</p>
+<p>只看平均 loss 会漏掉一件事。我们在验证集里找出"照抄前文"的位置：连续 3 个 token 在前面某处出现过，下一个 token 也和那时一样。模型只要能回头找到那一处，这个 token 就很好猜。按到上一次出现的距离分组，看预测它的 loss：</p>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>距离上一次出现</th><th>128 以内</th><th>128–256</th><th>256–512</th><th>512–1024</th></tr></thead><tbody><tr><td>全注意力（基线）</td><td>0.52</td><td>0.62</td><td>0.73</td><td>1.01</td></tr><tr><td>局部窗口 × 8</td><td>0.56</td><td><b>2.11</b></td><td><b>2.27</b></td><td><b>2.15</b></td></tr><tr><td>局部窗口 3:1</td><td>0.52</td><td>0.59</td><td>0.73</td><td>1.07</td></tr><tr><td>只衰减线性 × 8</td><td>0.67</td><td>0.86</td><td>1.13</td><td>1.39</td></tr><tr><td>Gated DeltaNet × 8</td><td>0.66</td><td>0.85</td><td>1.08</td><td>1.44</td></tr><tr class="me"><td>Gated DeltaNet 3:1</td><td>0.48</td><td>0.53</td><td>0.61</td><td>0.94</td></tr></tbody></table></div>
+<p class="cap">256 个验证窗口里的照抄位置，四组分别有 4517、1283、1038、235 处。越低越好。</p>
+<ul class="plain">
+  <li><b>局部窗口全换会掉，掉在远处。</b>平均高 0.057（3.588）。距离一过 128，照抄的 loss 就从 0.6–1.0 跳到 2.1 以上：理论上 8 层可以一层层接力到约 1000 个 token 之外，实际上精确的内容传不过来。按位置看，前 128 个 token 和全注意力一样，到 512–1024 高了 0.085。</li>
+  <li><b>留两层全注意力就补回来了。</b>局部窗口 3:1 是 3.535，和全注意力（3.531）打平，照抄的 loss 也几乎重合。</li>
+  <li><b>纯线性平均 loss 更低，照抄却更差。</b>只衰减 3.508、Gated DeltaNet 3.502，都比全注意力低；但照抄在每个距离上都更差，连 128 以内也是 0.66 对 0.52，64 × 64 的状态记不住原文。而且它们比全注意力低出来的部分，在只需要前 128 个 token 的位置上也一样多，说明不是因为更会用远处的上下文。我们猜主要来自多出来的参数和短卷积，还没有验证。</li>
+  <li><b>Gated DeltaNet 3:1 两边都最好。</b>平均 loss 最低（3.489），照抄在每个距离上都比全注意力好。Delta 规则本身在这里只比只衰减多赚 0.006。</li>
+  <li><b>训练并不省，省在推理。</b>上下文只有 1024 时注意力只占小部分计算，局部窗口反而慢 10% 到 12%；线性慢 48% 到 76%、显存多 4 到 6.5 GiB，这是我们没用专门 kernel 的代价。推理时差别就出来了：上下文 32768、batch 64，全注意力的 KV cache 要 8 GiB，两种 3:1 混搭约 2 GiB，纯局部窗口 32 MiB，纯线性 69 MiB。</li>
+</ul>
+
 <h3 id="sum">小结</h3>
 <ul class="plain">
   <li><b>全注意力的代价随上下文平方增长</b>，KV cache 线性增长；长上下文和智能体让这成了主要矛盾。</li>
   <li><b>四条路</b>：局部窗口、稀疏、压缩、线性注意力。没有人全换掉，都是混搭，留少量全注意力层做精确查找。</li>
   <li><b>2026 年的组合</b>：Gemma 局部 5:1，Qwen3.5 和 Kimi K3 线性 3:1，Nemotron 以 Mamba 为主，GLM-5 和 MiniMax M3 稀疏，DeepSeek-V4 压缩加稀疏。</li>
-  <li>我们的模型上下文只有 1024，这些做法的好处体现不出来，这一节没有做实验。</li>
+  <li><b>我们的实验</b>：8 层全换成局部窗口会掉（3.588），超出窗口就照抄不了前文；3:1 混搭和全注意力打平（3.535）。纯线性平均 loss 更低但照抄更差，Gated DeltaNet 3:1 两边都最好（3.489，参数多 8%）。上下文只有 1024，省 KV cache 的好处要到长上下文推理才体现。</li>
 </ul>
 
 <h3 id="refs">资料</h3>
@@ -1281,6 +1324,6 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 </section>
 </main>
 </div>
-<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-30</div></footer>
 </body>
 </html>

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>2.07 MoE · scratch2modern</title>
-<meta name="description" content="2.07：MoE。路由、专家怎么切、负载均衡，以及 2026 年前沿模型的 MoE 配置。我们的实验进行中。">
+<meta name="description" content="2.07：MoE。路由、专家怎么切、负载均衡，以及我们的实验和 2026 年前沿模型的 MoE 配置。">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="2.07 MoE · scratch2modern">
-<meta property="og:description" content="2.07：MoE。路由、专家怎么切、负载均衡，以及 2026 年前沿模型的 MoE 配置。我们的实验进行中。">
+<meta property="og:description" content="2.07：MoE。路由、专家怎么切、负载均衡，以及我们的实验和 2026 年前沿模型的 MoE 配置。">
 <meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
@@ -26,12 +26,12 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <body>
 <header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
 <div class="wrap layout">
-<aside class="side" id="side" data-cur="2.07"><ol class="subs" hidden><li><a href="#what">MoE 是什么</a></li><li><a href="#cut">怎么切专家</a></li><li><a href="#balance">负载均衡</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#ours">我们的实验（进行中）</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<aside class="side" id="side" data-cur="2.07"><ol class="subs" hidden><li><a href="#what">MoE 是什么</a></li><li><a href="#cut">怎么切专家</a></li><li><a href="#balance">负载均衡</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#ours">我们的实验</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
 <main class="content">
 <section>
 <div class="ch-intro">第二章 · 模型结构</div>
 <h2>2.07 MoE</h2>
-<div class="summary"><div><span class="k">这一节</span>把 MLP 拆成很多专家，每个 token 只用几个：怎么切、怎么均衡</div><div><span class="k">状态</span>原理和前沿做法已写；我们的实验正在跑，结果出来后补上</div></div>
+<div class="summary"><div><span class="k">这一节</span>把 MLP 拆成很多专家，每个 token 只用几个：怎么切、怎么均衡</div><div><span class="k">结果</span>31 选 3 + 1 共享（辅助 loss）最好，val loss 从 3.531 降到 3.455；直接给 softmax 加偏置会塌陷</div></div>
 
 <p>2.04 最后看到：大模型里 MLP 占了三分之二的计算，也占了大部分参数。MoE（Mixture of Experts，混合专家）拆的正是这一块：把一个大 MLP 换成很多个小 MLP（专家），每个 token 只用其中几个。这样<b>总参数可以很大，每个 token 的计算却不变</b>。2026 年的前沿开源模型，除了 Gemma 4 31B 这类中等规模的稠密模型，几乎全是 MoE。</p>
 
@@ -275,18 +275,74 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <p class="cap">总参数 ÷ 每个 token 激活的参数。数字来自模型名或技术报告。</p>
 <p><b>LatentMoE</b>（NVIDIA，2026）是另一个新方向。普通 MoE 里，每个被选中的专家都要收到完整的 d 维 token 向量，选的专家越多，多卡之间要搬的数据就越多。LatentMoE 先把 token 向量压到一个更小的维度（Nemotron 3.5 Super 从 4096 压到 1024，Kimi K3 从 7168 压到 3584），路由专家在这个小空间里工作，算完再放大回来；共享专家仍然在完整宽度上工作。这样选 16 个、22 个专家也搬得动。Kimi K3 还在放大之前加了一个 RMSNorm，报告说这既稳定了训练，也让 loss 更低。</p>
 
-<h3 id="ours">我们的实验（进行中）</h3>
-<p>模型是 2.06 的结论（RoPE、Llama 写法的 norm、SwiGLU、GQA-2、512 × 8、共享 embedding），只把每层的 MLP 换成 MoE。<b>每个 token 用到的 MLP 总宽度和稠密的一样</b>：每个专家宽 1376 / (选几个 + 共享几个)，所以计算量相同，总参数随专家数变多。要回答两件事：</p>
+<h3 id="ours">我们的实验</h3>
+<p>模型是 2.06 的结论（RoPE、Llama 写法的 norm、SwiGLU、GQA-2、512 × 8、共享 embedding，val loss 3.531），只把每层的 MLP 换成 MoE。<b>每个 token 用到的 MLP 总宽度和稠密的一样</b>：每个专家宽 1376 / (选几个 + 共享几个)，所以 5 个 MoE 都是总参数约 166.4M、每 token 激活约 48.0M（和稠密基线 47.9M 持平）。</p>
+<p>路由器的参数用 Adam 而不是 Muon 训练（路由器的输出直接是分数，Muon 的正交化会改掉它的尺度）；所有专家的矩阵按层叠成三维，用批量版 Muon 一次正交化，前向用 <code>F.grouped_mm</code> 不丢 token。结果：</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 254" role="img" aria-label="不同 MoE 切法和均衡方式的 val loss">
+<line class="grid" x1="210.0" x2="210.0" y1="10" y2="214"/><text class="tick" x="210.0" y="230" text-anchor="middle">3.40</text>
+<line class="grid" x1="333.3" x2="333.3" y1="10" y2="214"/><text class="tick" x="333.3" y="230" text-anchor="middle">3.45</text>
+<line class="grid" x1="456.7" x2="456.7" y1="10" y2="214"/><text class="tick" x="456.7" y="230" text-anchor="middle">3.50</text>
+<line class="grid" x1="580.0" x2="580.0" y1="10" y2="214"/><text class="tick" x="580.0" y="230" text-anchor="middle">3.55</text>
+<text class="lab" x="200" y="32" text-anchor="end">稠密基线（47.9M）</text>
+<rect class="bar1" x="210" y="16" width="322.4" height="22" rx="3"/>
+<text class="val" x="540.4" y="32">3.531</text>
+<text class="lab" x="200" y="66" text-anchor="end">Switch：8 选 1（aux）</text>
+<rect class="bar1" x="210" y="50" width="269.9" height="22" rx="3"/>
+<text class="val" x="487.9" y="66">3.509</text>
+<text class="lab" x="200" y="100" text-anchor="end">细粒度：32 选 4（aux）</text>
+<rect class="bar1" x="210" y="84" width="180.8" height="22" rx="3"/>
+<text class="val" x="398.8" y="100">3.473</text>
+<text class="lab" x="200" y="134" text-anchor="end">31 选 3 + 1 共享（aux）</text>
+<rect class="bar2" x="210" y="118" width="136.4" height="22" rx="3"/>
+<text class="val" x="354.4" y="134">3.455</text>
+<text class="lab" x="200" y="168" text-anchor="end">31 选 3 + 1 共享（bias）</text>
+<rect class="bar1" x="210" y="152" width="235.6" height="22" rx="3"/>
+<text class="val" x="453.6" y="168">3.496</text>
+<text class="lab" x="200" y="202" text-anchor="end">31 选 3 + 1 共享（不均衡）</text>
+<rect class="bar1" x="210" y="186" width="259.2" height="22" rx="3"/>
+<text class="val" x="477.2" y="202">3.505</text>
+</svg></figure>
+<p class="cap">所有 MoE 均为 166.4M 总参数、48.0M 激活参数，训练 16384 步的验证集 loss（越低越好）。</p>
 <ul class="plain">
-  <li><b>专家怎么切</b>：8 个大专家选 1 个（Switch）；切成 32 个小专家选 4 个；其中 1 个改成共享专家（31 选 3 加 1 个共享）。</li>
-  <li><b>负载怎么均衡</b>：辅助 loss（Switch 的系数 0.01）；偏置（DeepSeek-V3 的调整幅度 0.001）；什么都不加。</li>
+  <li><b>切得细比大专家划算得多。</b>8 选 1（Switch）只比稠密低 0.021（3.509）；总参数和激活参数一模一样，切成 32 选 4 就降到 3.473（比稠密低 0.057），收益接近翻三倍。</li>
+  <li><b>共享专家再降一截。</b>31 选 3 加 1 个共享专家降到 <b>3.455</b>（比稠密低 0.075）。作为对照，2.06 里把 8 层加到 17 层（计算量翻倍）降了 0.096（3.436）；MoE 用不变的激活参数拿到了近八成的收益，代价是总参数 3.5 倍、显存多 3.4 GiB、单卡训练慢 36%（4698 s 对 3456 s，多在分组排序和小矩阵开销）。</li>
 </ul>
-<p>路由器的参数用 Adam 而不是 Muon 训练：路由器的输出直接就是分数，Muon 的正交化会改掉它的尺度。实验正在服务器上依次跑，每个约 1.3 小时，结果出来以后补在这里。</p>
+
+<p><b>负载均衡与一次踩坑。</b>我们在 64 个验证窗口上统计了每层每个专家实际分到的 token 数，画成第 4 层的负载曲线（31 个专家按负载从高到低排，虚线 1 是完全均匀，上限 31 / 3 = 10.33 倍）：</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 264" role="img" aria-label="第 4 层各专家负载分布：辅助 loss、偏置、不均衡">
+<line class="grid" x1="56" x2="630" y1="215.0" y2="215.0"/><text class="tick" x="48" y="219.0" text-anchor="end">0.01</text>
+<line class="grid" x1="56" x2="630" y1="151.7" y2="151.7"/><text class="tick" x="48" y="155.7" text-anchor="end">0.1</text>
+<line class="ref" x1="56" x2="630" y1="88.3" y2="88.3"/><text class="tick" x="48" y="92.3" text-anchor="end">1</text>
+<line class="grid" x1="56" x2="630" y1="25.0" y2="25.0"/><text class="tick" x="48" y="29.0" text-anchor="end">10</text>
+<text class="tick" x="56.0" y="233" text-anchor="middle">1</text>
+<text class="tick" x="247.3" y="233" text-anchor="middle">11</text>
+<text class="tick" x="438.7" y="233" text-anchor="middle">21</text>
+<text class="tick" x="630.0" y="233" text-anchor="middle">31</text>
+<text class="tick" x="343" y="255" text-anchor="middle">第 4 层路由专家（按负载从高到低排；截断于 0.01 倍）</text>
+<text class="tick" x="12" y="120" text-anchor="middle" transform="rotate(-90 12 120)">相对平均的倍数（对数）</text>
+<path class="raw" style="stroke-width:2" d="M56.0,27.6 L75.1,29.5 L94.3,38.5 L113.4,68.0 L132.5,79.4 L151.7,79.5 L170.8,80.9 L189.9,96.3 L209.1,116.9 L228.2,215.0 L247.3,215.0 L266.5,215.0 L285.6,215.0 L304.7,215.0 L323.9,215.0 L343.0,215.0 L362.1,215.0 L381.3,215.0 L400.4,215.0 L419.5,215.0 L438.7,215.0 L457.8,215.0 L476.9,215.0 L496.1,215.0 L515.2,215.0 L534.3,215.0 L553.5,215.0 L572.6,215.0 L591.7,215.0 L610.9,215.0 L630.0,215.0"/>
+<path class="l2" d="M56.0,30.8 L75.1,39.6 L94.3,88.0 L113.4,88.4 L132.5,89.3 L151.7,89.6 L170.8,89.9 L189.9,90.2 L209.1,90.3 L228.2,90.4 L247.3,90.5 L266.5,90.6 L285.6,90.7 L304.7,91.0 L323.9,91.5 L343.0,91.7 L362.1,92.4 L381.3,94.0 L400.4,95.4 L419.5,99.6 L438.7,116.2 L457.8,121.0 L476.9,144.8 L496.1,215.0 L515.2,215.0 L534.3,215.0 L553.5,215.0 L572.6,215.0 L591.7,215.0 L610.9,215.0 L630.0,215.0"/>
+<path class="avg" d="M56.0,79.5 L75.1,81.8 L94.3,83.7 L113.4,85.2 L132.5,85.4 L151.7,86.3 L170.8,86.8 L189.9,87.4 L209.1,87.5 L228.2,87.7 L247.3,87.9 L266.5,87.9 L285.6,88.2 L304.7,88.5 L323.9,88.5 L343.0,88.6 L362.1,88.8 L381.3,89.1 L400.4,89.2 L419.5,89.3 L438.7,89.3 L457.8,90.0 L476.9,90.1 L496.1,90.1 L515.2,90.5 L534.3,90.6 L553.5,92.0 L572.6,92.2 L591.7,93.0 L610.9,94.7 L630.0,94.8"/>
+<text class="plab" x="626" y="76" text-anchor="end">辅助 loss（黑线）</text>
+<text class="plab" x="455" y="138" text-anchor="end">偏置 + softmax（红虚线）</text>
+<text class="plab" x="200" y="176" text-anchor="end">不均衡（灰线）</text>
+</svg></figure>
+<p class="cap">31 选 3 + 1 共享在第 4 层的专家负载。辅助 loss 贴着 1× 走；不均衡和偏置 + softmax 都塌陷到少数专家。</p>
+<ul class="plain">
+  <li><b>辅助 loss 很稳</b>：8 层里最大负载只有平均的 1.09 到 1.38 倍，0 个冷门专家（作为参照，随机初始化时最大负载就已经是 3 到 5 倍）。</li>
+  <li><b>不均衡严重塌陷</b>：第 1 到 7 层每层有 21 到 25 个专家分到不足平均 1/10，最忙的专家吃到 8.9 到 10.3 倍，val loss 退回 3.505，丢掉三分之二的 MoE 收益。</li>
+  <li><b>直接给 <code>softmax</code> 路由加偏置也塌了</b>（3.496，8 层最大负载 8.1 到 10.3 倍）。查了训练完的权重和门控值，原因很明确：没有辅助 loss 时 <code>softmax</code> 迅速尖锐化，每个 token 只给 1 个专家接近 1 的概率、其余 30 个接近 0。选 top-3 时，第 2、3 个名额全靠高偏置补位，实际门控权重几乎为 0（第 1 到 7 层 45% 到 78% 的槽位权重 &lt; 10⁻⁴），既不贡献输出也拿不到梯度；更极端的是第 0 层，唯一 <code>prob = 1</code> 的专家因为负载高，偏置被扣到比其余专家低超过 1.0（12.20 对 13.20），彻底被踢出 top-3，整层门控权重和变成 0.00，路由完全停摆。另外偏置没有去均值，一路漂移到 7.5 到 13.2。<b>DeepSeek-V3 做偏置均衡时，特意把打分从 <code>softmax</code> 换成了 <code>sigmoid</code> + top-k 归一化</b>——多个专家能同时有非零打分，被偏置拉进来的专家也能拿到非零权重和梯度。偏置均衡不是单抄一行更新公式就能用的。</li>
+</ul>
+
+<p><b>专家真的分工了吗？</b>看 Switch（8 选 1）第 4 层每个专家最偏好的 token（验证集出现至少 50 次的词，按被送到该专家的比例排），纯靠预测下一个 token 就自发分出了清晰的语法角色：</p>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>专家（负载）</th><th>最偏好的 token（送入比例）</th><th>角色</th></tr></thead><tbody><tr><td>专家 1（1.03×）</td><td><code>&lt;|endoftext|&gt;</code> 1.00, <code>\n</code> 1.00, <code>?</code> 0.98, <code>).</code> 0.89, <code>.</code> 0.86</td><td>句尾与结束符</td></tr><tr><td>专家 2（0.98×）</td><td><code>her</code> 1.00, <code>your</code> 1.00, <code>his</code> 1.00, <code>their</code> 1.00, <code>the</code> 1.00, <code>a</code> 1.00</td><td>限定词与冠词</td></tr><tr><td>专家 4（1.01×）</td><td><code>;</code> 1.00, <code>because</code> 1.00, <code>when</code> 1.00, <code>but</code> 0.99, <code>and</code> 0.99, <code>or</code> 0.98, <code>,</code> 0.98</td><td>连词与句中标点</td></tr><tr><td>专家 6（0.98×）</td><td><code>by</code> 1.00, <code>between</code> 1.00, <code>into</code> 1.00, <code>through</code> 1.00, <code>from</code> 1.00, <code>with</code> 1.00</td><td>介词</td></tr><tr><td>专家 5（1.01×）</td><td><code>so</code> 1.00, <code>more</code> 0.98, <code>most</code> 0.97, <code>such</code> 0.97, <code>way</code> 0.96, <code>only</code> 0.91</td><td>程度副词与修饰词</td></tr><tr><td>专家 0（1.14×）</td><td><code>software</code> 1.00, <code>people</code> 1.00, <code>knowledge</code> 0.50</td><td>实词与名词</td></tr></tbody></table></div>
+<p>细粒度模型里分工更细（比如专门接助动词 <code>been / has / have / were / are / will / may</code> 的专家，专门接实词的专家）；而在不均衡的模型里，最忙的那个专家把 <code>that / on / be / is / a / \n / in</code> 全包了，分工退化回大杂烩。</p>
 
 <h3 id="sum">小结</h3>
 <ul class="plain">
-  <li><b>MoE 用参数换计算</b>：总参数大、每个 token 的计算小。省的是计算，不是显存。</li>
-  <li><b>前沿做法</b>：很多个小专家、一到两个共享专家、不用辅助 loss 的偏置均衡；2026 年又有了哈希路由、分位数均衡和 LatentMoE。</li>
+  <li><b>MoE 用参数换计算</b>：总参数大、每个 token 的计算小。在我们的模型上，每 token 激活参数不变（48M），总参数扩到 166M，val loss 从 3.531 降到 3.455（-0.075）。省的是计算，不是显存。</li>
+  <li><b>怎么切、怎么均衡都关键</b>：32 选 4 明显好于 8 选 1，加 1 个共享专家再好一截；不均衡会塌陷；偏置均衡必须配 <code>sigmoid</code> + top-k 归一化，直接套在 <code>softmax</code> 上会失效。</li>
+  <li><b>前沿做法</b>：几百个小专家、一到两个共享专家、无辅助 loss 偏置均衡；2026 年又有了哈希路由、分位数均衡和 LatentMoE。</li>
   <li><b>代价在工程上</b>：专家要分到很多张卡上，token 在卡之间搬运，负载不均会让整批训练等最慢的那张卡。第三章 3.12 专讲。</li>
 </ul>
 
@@ -297,6 +353,6 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 </section>
 </main>
 </div>
-<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-27</div></footer>
 </body>
 </html>

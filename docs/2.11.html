@@ -31,43 +31,47 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <section>
 <div class="ch-intro">第二章 · 模型结构</div>
 <h2>2.11 回顾</h2>
-<div class="summary"><div><span class="k">这一节</span>回顾第二章，把前沿大模型拆成部件，对回每一节</div><div><span class="k">结果</span>从 3.725 到 3.531，参数从 7720 万降到 4790 万；每一步都是主流写法</div></div>
+<div class="summary"><div><span class="k">这一节</span>回顾第二章，把前沿大模型拆成部件，对回每一节</div><div><span class="k">结果</span>从 3.725 降到 3.455（稠密 3.531，加 MoE 3.455），每 token 激活参数从 7720 万降到 4800 万</div></div>
 
 <p>第二章到这里结束。这一节做三件事：回顾我们的模型一路改了什么；把前沿大模型的一层拆开，每个部件对回本章的某一节；最后把 6 个 2026 年的模型摆在一起比。</p>
 
 <h3 id="ours">我们一路改了什么</h3>
 <figure style="margin:0" class="wide-fig"><svg class="chart" viewBox="0 0 760 300" role="img" aria-label="第二章每一节之后的 val loss">
-<line class="grid" x1="60" x2="740" y1="240.0" y2="240.0"/><text class="tick" x="52" y="244.0" text-anchor="end">3.5</text>
-<line class="grid" x1="60" x2="740" y1="196.0" y2="196.0"/><text class="tick" x="52" y="200.0" text-anchor="end">3.55</text>
-<line class="grid" x1="60" x2="740" y1="152.0" y2="152.0"/><text class="tick" x="52" y="156.0" text-anchor="end">3.6</text>
-<line class="grid" x1="60" x2="740" y1="108.0" y2="108.0"/><text class="tick" x="52" y="112.0" text-anchor="end">3.65</text>
-<line class="grid" x1="60" x2="740" y1="64.0" y2="64.0"/><text class="tick" x="52" y="68.0" text-anchor="end">3.7</text>
+<line class="grid" x1="60" x2="740" y1="240.0" y2="240.0"/><text class="tick" x="52" y="244.0" text-anchor="end">3.45</text>
+<line class="grid" x1="60" x2="740" y1="203.3" y2="203.3"/><text class="tick" x="52" y="207.3" text-anchor="end">3.50</text>
+<line class="grid" x1="60" x2="740" y1="166.7" y2="166.7"/><text class="tick" x="52" y="170.7" text-anchor="end">3.55</text>
+<line class="grid" x1="60" x2="740" y1="130.0" y2="130.0"/><text class="tick" x="52" y="134.0" text-anchor="end">3.60</text>
+<line class="grid" x1="60" x2="740" y1="93.3" y2="93.3"/><text class="tick" x="52" y="97.3" text-anchor="end">3.65</text>
+<line class="grid" x1="60" x2="740" y1="56.7" y2="56.7"/><text class="tick" x="52" y="60.7" text-anchor="end">3.70</text>
 <line class="grid" x1="60" x2="740" y1="20.0" y2="20.0"/><text class="tick" x="52" y="24.0" text-anchor="end">3.75</text>
-<path class="avg" d="M110.0,42.0 L226.0,108.0 L342.0,191.6 L458.0,225.0 L574.0,211.8 L690.0,212.7"/>
-<circle class="pt" cx="110.0" cy="42.0" r="5"/><text class="val" x="110.0" y="30.0" text-anchor="middle">3.725</text>
-<text class="tick" x="110.0" y="262" text-anchor="middle">2.01 基线</text>
-<circle class="pt" cx="226.0" cy="108.0" r="5"/><text class="val" x="226.0" y="96.0" text-anchor="middle">3.650</text>
-<text class="tick" x="226.0" y="262" text-anchor="middle">2.02 RoPE</text>
-<circle class="pt" cx="342.0" cy="191.6" r="5"/><text class="val" x="342.0" y="179.6" text-anchor="middle">3.555</text>
-<text class="tick" x="342.0" y="262" text-anchor="middle">2.03 Llama 的 norm</text>
-<circle class="pt" cx="458.0" cy="225.0" r="5"/><text class="val" x="458.0" y="213.0" text-anchor="middle">3.517</text>
-<text class="tick" x="458.0" y="262" text-anchor="middle">2.04 SwiGLU</text>
-<circle class="pt" cx="574.0" cy="211.8" r="5"/><text class="val" x="574.0" y="199.8" text-anchor="middle">3.532</text>
-<text class="tick" x="574.0" y="262" text-anchor="middle">2.05 GQA-2</text>
-<circle class="pt" cx="690.0" cy="212.7" r="5"/><text class="val" x="690.0" y="200.7" text-anchor="middle">3.531</text>
-<text class="tick" x="690.0" y="262" text-anchor="middle">2.06 共享 embedding</text>
+<path class="avg" d="M96.0,38.3 L194.0,93.3 L292.0,163.0 L390.0,190.9 L488.0,179.9 L586.0,180.6 L684.0,236.3"/>
+<circle class="pt" cx="96.0" cy="38.3" r="5"/><text class="val" x="96.0" y="26.3" text-anchor="middle">3.725</text>
+<text class="tick" x="96.0" y="262" text-anchor="middle">2.01 基线</text>
+<circle class="pt" cx="194.0" cy="93.3" r="5"/><text class="val" x="194.0" y="81.3" text-anchor="middle">3.650</text>
+<text class="tick" x="194.0" y="262" text-anchor="middle">2.02 RoPE</text>
+<circle class="pt" cx="292.0" cy="163.0" r="5"/><text class="val" x="292.0" y="151.0" text-anchor="middle">3.555</text>
+<text class="tick" x="292.0" y="262" text-anchor="middle">2.03 norm</text>
+<circle class="pt" cx="390.0" cy="190.9" r="5"/><text class="val" x="390.0" y="178.9" text-anchor="middle">3.517</text>
+<text class="tick" x="390.0" y="262" text-anchor="middle">2.04 SwiGLU</text>
+<circle class="pt" cx="488.0" cy="179.9" r="5"/><text class="val" x="488.0" y="167.9" text-anchor="middle">3.532</text>
+<text class="tick" x="488.0" y="262" text-anchor="middle">2.05 GQA-2</text>
+<circle class="pt" cx="586.0" cy="180.6" r="5"/><text class="val" x="586.0" y="168.6" text-anchor="middle">3.531</text>
+<text class="tick" x="586.0" y="262" text-anchor="middle">2.06 共享</text>
+<circle class="pt" cx="684.0" cy="236.3" r="5"/><text class="val" x="684.0" y="224.3" text-anchor="middle">3.455</text>
+<text class="tick" x="684.0" y="262" text-anchor="middle">2.07 MoE</text>
 <text class="tick" x="12" y="130.0" text-anchor="middle" transform="rotate(-90 12 130.0)">val loss</text></svg></figure>
-<p class="cap">每一节选定的写法在同样设定下（8 层、宽 512、5.4 亿 token）的 val loss。2.05、2.06 没有降，是因为那两节换来的是更小的 KV cache 和少 35% 的参数。</p>
+<p class="cap">每一节选定的写法在同样设定下（8 层、宽 512、5.4 亿 token）的 val loss。2.05、2.06 换来的是更小的 KV cache 和少 35% 的参数；2.07 每 token 激活参数不变，总参数扩到 1.66 亿。</p>
 <ul class="plain">
   <li><b>2.01</b>：数据、上下文、模型一起放大，结构不动，3.725。第一章的训练配置（Muon + weight decay、WSD）照样能用，DeepSeek-V4 的预训练用的也是这一套。</li>
   <li><b>2.02</b>：可学的位置向量换成 RoPE，3.650。</li>
-  <li><b>2.03</b>：换成 Llama 的 norm 写法（带 g 的 RMSNorm、输出层前有 norm），3.555。这是第二章最大的一步，主要来自输出层前那一个 norm。</li>
+  <li><b>2.03</b>：换成 Llama 的 norm 写法（带 g 的 RMSNorm、输出层前有 norm），3.555。这是稠密模型里最大的一步，主要来自输出层前那一个 norm。</li>
   <li><b>2.04</b>：ReLU 换成 SwiGLU，3.517。</li>
   <li><b>2.05</b>：K、V 从 8 组减到 2 组，3.532，loss 略高 0.015，换来四分之一的 KV cache 和 3 倍的生成吞吐。</li>
   <li><b>2.06</b>：embedding 和输出层共用一个矩阵，3.531，参数少 35%。</li>
-  <li><b>2.07</b>：MoE，实验还在跑。</li>
+  <li><b>2.07</b>：把 MLP 换成 31 选 3 + 1 共享的 MoE（辅助 loss），3.455，激活参数仍是 4800 万、总参数扩到 1.66 亿，降了 0.075。</li>
+  <li><b>2.08</b>：注意力保持全注意力。3:1 混搭在我们的设定下不掉点：局部窗口 3:1 是 3.535；Gated DeltaNet 3:1 是 3.489，但参数多 8%，降幅没有和参数分开。8 层全换成局部窗口会掉到 3.588。上下文只有 1024，省 KV cache 的好处这里用不上。</li>
 </ul>
-<p>合起来，从 3.725 到 3.531，降了 0.19，参数从 7720 万降到 4790 万。每一步选的都是主流大模型的写法。但也有不一致的地方：2.03 里 warmup 可有可无、post-norm 不发散，2.06 里 30 层的窄模型反而变差，都和大模型的经验不同，多半和我们的规模、以及 Muon 有关。</p>
+<p>合起来，稠密模型从 3.725 降到 3.531（参数从 7720 万降到 4790 万），加上 MoE 再降到 3.455（总降 0.27）。每一步选的都是主流大模型的写法。但也有和直觉或论文经验不一样的地方：2.03 里 warmup 可有可无、post-norm 不发散，2.06 里 30 层的窄模型反而变差，2.07 里把偏置均衡直接套在 <code>softmax</code> 路由上会彻底塌陷——细节和规模都会改变结果。</p>
 
 <h3 id="anatomy">前沿大模型的一层</h3>
 <figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 940 640" role="img" aria-label="2026 年前沿大模型的一层里有什么">
@@ -155,6 +159,6 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 </section>
 </main>
 </div>
-<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-30</div></footer>
 </body>
 </html>
