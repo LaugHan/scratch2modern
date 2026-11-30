@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>2.10 多 token 预测 · scratch2modern</title>
-<meta name="description" content="2.10：多 token 预测。并行多头和 DeepSeek 的串联 MTP 模块，以及 2026 年各模型的用法。">
+<meta name="description" content="2.10：多 token 预测。并行多头和 DeepSeek 的串联 MTP 模块，2026 年各模型的用法；我们的实验：主模型没有变好，串联的块当草稿能加速生成，事后单独训练的草稿差不多一样好。">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="2.10 多 token 预测 · scratch2modern">
-<meta property="og:description" content="2.10：多 token 预测。并行多头和 DeepSeek 的串联 MTP 模块，以及 2026 年各模型的用法。">
+<meta property="og:description" content="2.10：多 token 预测。并行多头和 DeepSeek 的串联 MTP 模块，2026 年各模型的用法；我们的实验：主模型没有变好，串联的块当草稿能加速生成，事后单独训练的草稿差不多一样好。">
 <meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
@@ -26,14 +26,14 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <body>
 <header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
 <div class="wrap layout">
-<aside class="side" id="side" data-cur="2.10"><ol class="subs" hidden><li><a href="#what">两种做法</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
+<aside class="side" id="side" data-cur="2.10"><ol class="subs" hidden><li><a href="#what">两种做法</a></li><li><a href="#frontier">现在的大模型怎么做</a></li><li><a href="#ours">我们的实验</a></li><li><a href="#sum">小结</a></li><li><a href="#refs">资料</a></li></ol></aside><script src="toc.js"></script>
 <main class="content">
 <section>
 <div class="ch-intro">第二章 · 模型结构</div>
 <h2>2.10 多 token 预测</h2>
-<div class="summary"><div><span class="k">这一节</span>每个位置同时猜后面几个 token：训练多一份信号，推理能投机解码</div><div><span class="k">状态</span>只讲原理和前沿做法，没有做实验</div></div>
+<div class="summary"><div><span class="k">这一节</span>每个位置同时猜后面几个 token：训练多一份信号，推理能投机解码</div><div><span class="k">结果</span>主模型没有变好（3.529 对 3.531），训练时间多 36%；串联的块当草稿，一次生成一条时估计快 1.24 倍</div></div>
 
-<p>到现在为止，模型在每个位置只学一件事：猜下一个 token。多 token 预测（Multi-Token Prediction，MTP）让模型在每个位置同时猜后面好几个 token。它有两个用处：训练时，每个位置多了几份监督信号，迫使模型提前"想得远一点"；推理时，多猜出来的 token 可以拿来做投机解码，一步生成不止一个 token。这一节没有我们自己的实验。</p>
+<p>到现在为止，模型在每个位置只学一件事：猜下一个 token。多 token 预测（Multi-Token Prediction，MTP）让模型在每个位置同时猜后面好几个 token。它有两个用处：训练时，每个位置多了几份监督信号，迫使模型提前"想得远一点"；推理时，多猜出来的 token 可以拿来做投机解码，一步生成不止一个 token。这一节先讲两种做法和大模型的用法，再在我们的模型上把它们都试一遍。</p>
 
 <h3 id="what">两种做法</h3>
 <figure style="margin:0" class="wide-fig"><svg class="arch" viewBox="0 0 940 360" role="img" aria-label="两种多 token 预测：并行的多个头，和串联的 MTP 模块">
@@ -100,12 +100,51 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <p>数字来自各模型的 config.json 和技术报告。2026 年，MTP 已经是大多数中国开源模型的标配，主要动机是推理加速：智能体一次任务要生成很多 token，生成速度直接影响体验和成本。</p>
 <p>一个值得注意的变化：DeepSeek-V4.1-Flash 反而在预训练时去掉了 MTP，改为预训练结束后单独训练一个叫 DSpark 的草稿模块。它一次前向同时猜 5 个位置，再用一个小的"马尔可夫头"补上这几个猜测之间的依赖，并预测每个位置被接受的概率，调度器据此动态决定每个请求验证多长。训练时主模型冻结，DSpark 的梯度不传回主模型。这说明大家对 MTP 的看法在分化：它到底是"让模型学得更好的训练技巧"，还是"只是一个推理加速的草稿器"。如果是后者，就没必要让它影响主模型的预训练。</p>
 
+<h3 id="ours">我们的实验</h3>
+<p>主模型就是 2.06 的结论（val loss 3.531），一个零件不换，在它最后一层的输出后面接额外的块，从头训练 16384 步；评估和生成只用主模型。比较两种接法：<b>串联</b>（DeepSeek-V3，额外的块还拿到下一个 token 的 embedding）和<b>并行</b>（Gloeckle 等，只从主模型的输出出发），各多猜 1 个或 3 个。串联的 loss 系数照 DeepSeek-V3 用 0.3、学习率开始降后改 0.1；并行 3 个照 Gloeckle 等，4 个 loss 等权相加。另有两组对照：主模型冻住、事后只训练一个串联块（DeepSeek-V4.1-Flash 的做法）；不加 MTP，把多出来的训练时间直接给基线多训练。</p>
+<p>投机解码在一次只生成一条、贪心生成时实测：主模型一步读入"上一个 token + 草稿"，和草稿一样就接受，输出和普通生成一字不差（核对过）。</p>
+<div class="tblwrap"><table class="tbl"><thead><tr><th>做法</th><th>主模型 val loss</th><th>训练时间</th><th>真实文本上第 1 个草稿的接受率</th><th>实测加速（贪心续写）</th><th>真实文本上估计的加速</th></tr></thead><tbody><tr><td>基线</td><td>3.531</td><td>58 分钟</td><td>—</td><td>—</td><td>—</td></tr><tr class="me"><td>串联，多猜 1 个</td><td>3.529</td><td>+36%</td><td>0.71</td><td>1.42×</td><td>1.24×</td></tr><tr><td>串联，多猜 3 个</td><td>3.529</td><td>+111%</td><td>0.70</td><td>—</td><td>—</td></tr><tr><td>并行，多猜 1 个</td><td>3.525</td><td>+35%</td><td>0.37</td><td>1.37×</td><td>1.00×</td></tr><tr><td>并行，多猜 3 个，等权相加</td><td><b>3.673</b></td><td>+123%</td><td>0.40</td><td>1.83×（3 个草稿）</td><td>—</td></tr><tr><td>主模型冻住，事后训练一个串联块</td><td>3.531</td><td>另花基线的 73%</td><td>0.69</td><td>1.36×</td><td>1.23×</td></tr><tr><td>不加 MTP，基线多训练 36% 的步数</td><td><b>3.500</b></td><td>+35%</td><td>—</td><td>—</td><td>—</td></tr></tbody></table></div>
+<p class="cap">val loss 是主模型猜下一个 token。加速是一次只生成一条、只用第 1 个块当草稿（除注明外）时每秒生成的 token 和基线之比；"估计"按真实文本上的接受率和实测的每步耗时算。</p>
+<figure style="margin:0" class="small-fig"><svg class="chart" viewBox="0 0 660 300" role="img" aria-label="第 1 个草稿被接受的比例">
+<line class="grid" x1="56" x2="640" y1="250.0" y2="250.0"/><text class="tick" x="48" y="254.0" text-anchor="end">0</text>
+<line class="grid" x1="56" x2="640" y1="200.0" y2="200.0"/><text class="tick" x="48" y="204.0" text-anchor="end">0.25</text>
+<line class="grid" x1="56" x2="640" y1="150.0" y2="150.0"/><text class="tick" x="48" y="154.0" text-anchor="end">0.5</text>
+<line class="grid" x1="56" x2="640" y1="100.0" y2="100.0"/><text class="tick" x="48" y="104.0" text-anchor="end">0.75</text>
+<line class="grid" x1="56" x2="640" y1="50.0" y2="50.0"/><text class="tick" x="48" y="54.0" text-anchor="end">1</text>
+<rect class="bar1" x="300" y="8" width="14" height="14"/><text class="tick" x="320" y="20">主模型自己的贪心续写（反复打转）</text>
+<rect class="bar2" x="300" y="28" width="14" height="14"/><text class="tick" x="320" y="40">真实文本</text>
+<rect class="bar1" x="77" y="69.0" width="34" height="181.0"/><text class="val" x="94" y="64.0" text-anchor="middle" style="font-size:11.5px">0.91</text>
+<rect class="bar2" x="117" y="109.0" width="34" height="141.0"/><text class="val" x="134" y="104.0" text-anchor="middle" style="font-size:11.5px">0.70</text>
+<text class="tick" x="114" y="270" text-anchor="middle">串联 1 个</text>
+<rect class="bar1" x="193" y="70.6" width="34" height="179.4"/><text class="val" x="210" y="65.6" text-anchor="middle" style="font-size:11.5px">0.90</text>
+<rect class="bar2" x="233" y="110.8" width="34" height="139.2"/><text class="val" x="250" y="105.8" text-anchor="middle" style="font-size:11.5px">0.70</text>
+<text class="tick" x="230" y="270" text-anchor="middle">串联 3 个</text>
+<rect class="bar1" x="309" y="71.2" width="34" height="178.8"/><text class="val" x="326" y="66.2" text-anchor="middle" style="font-size:11.5px">0.89</text>
+<rect class="bar2" x="349" y="112.6" width="34" height="137.4"/><text class="val" x="366" y="107.6" text-anchor="middle" style="font-size:11.5px">0.69</text>
+<text class="tick" x="346" y="270" text-anchor="middle">冻住后单训</text>
+<rect class="bar1" x="425" y="97.0" width="34" height="153.0"/><text class="val" x="442" y="92.0" text-anchor="middle" style="font-size:11.5px">0.77</text>
+<rect class="bar2" x="465" y="175.4" width="34" height="74.6"/><text class="val" x="482" y="170.4" text-anchor="middle" style="font-size:11.5px">0.37</text>
+<text class="tick" x="462" y="270" text-anchor="middle">并行 1 个</text>
+<rect class="bar1" x="541" y="87.0" width="34" height="163.0"/><text class="val" x="558" y="82.0" text-anchor="middle" style="font-size:11.5px">0.81</text>
+<rect class="bar2" x="581" y="169.4" width="34" height="80.6"/><text class="val" x="598" y="164.4" text-anchor="middle" style="font-size:11.5px">0.40</text>
+<text class="tick" x="578" y="270" text-anchor="middle">并行 3 个</text>
+<text class="tick" x="12" y="150" text-anchor="middle" transform="rotate(-90 12 150)">第 1 个草稿被接受的比例</text>
+</svg></figure>
+<p class="cap">验证集上，第 1 个草稿和主模型自己会选的 token 一样的比例。小模型贪心生成时，74% 的 token 落在重复前文的片段上，草稿很好猜；真实文本上低得多。</p>
+<ul class="plain">
+  <li><b>主模型没有变好。</b>串联、并行，多猜 1 个或 3 个，最后都只比基线低 0.002 到 0.006，单个 seed 算打平。前期确实学得快一点（第 1024 步低 0.02 到 0.03），越往后差得越少。代价不小：5 万词表的输出层比 8 层 Transformer 加起来还大，每个额外的块都要再算一遍，多猜 1 个训练就多 36% 的时间。同样多出的时间直接给基线多训练，val loss 低 0.031。</li>
+  <li><b>等权相加伤了主模型</b>：并行 3 个、4 个 loss 一样重，主模型从头到尾高 0.13 到 0.18。Gloeckle 等在代码上从 3 亿到 130 亿参数各训了一个，也是小模型用 MTP 反而变差、规模大了才变好。</li>
+  <li><b>串联的块当草稿好得多。</b>它知道下一个 token 是什么，猜 t + 2 其实还是"猜下一个 token"，真实文本上和主模型一致的比例 0.71；并行的块要凭空跳一步，只有 0.37。草稿块那一遍让每步慢了 37% 到 38%，接受率低于这个数就不加速，所以并行的块在真实文本上基本没用。</li>
+  <li><b>贪心续写上量出来的加速太乐观。</b>实测快 1.42 倍，但续写在反复打转；按真实文本的接受率估计只有 1.24 倍。DeepSeek-V3 报告接受率 85% 到 90%、快 1.8 倍，它的模型猜得准得多，主模型也远比一个 MTP 块大，草稿那一遍的开销相对小。</li>
+  <li><b>事后单独训练的草稿差不多一样好</b>：主模型冻住、只训练一个串联块，接受率 0.69（一起训练 0.71），主模型完全不受影响，训练只要基线 73% 的时间。在我们这个规模，这支持 DeepSeek-V4.1-Flash 把草稿模块从预训练里拿出去的选择。</li>
+</ul>
+
 <h3 id="sum">小结</h3>
 <ul class="plain">
   <li><b>MTP 让每个位置多猜几个 token</b>：训练时多了监督信号，推理时可以做投机解码。</li>
   <li><b>DeepSeek 式的串联模块</b>是主流，多数模型只多猜 1 个，也有猜 3 个的。</li>
   <li><b>2026 年出现了把它从预训练里拿出去的做法</b>（DeepSeek-V4.1-Flash 的 DSpark），只当推理加速用。</li>
-  <li>我们的模型很小，生成也不是瓶颈，这一节没有做实验。</li>
+  <li><b>我们的实验</b>：MTP 没有让 4790 万参数的主模型变好，训练时间却多 36% 以上，同样的时间给基线多训练更好；等权相加还会伤主模型。串联的块当草稿，一次生成一条时估计快 1.24 倍；并行的块基本不加速。主模型冻住、事后单独训练的草稿差不多一样好。</li>
 </ul>
 
 <h3 id="refs">资料</h3>
@@ -115,6 +154,6 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 </section>
 </main>
 </div>
-<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-26</div></footer>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-30</div></footer>
 </body>
 </html>

@@ -56,7 +56,7 @@ Train time and val bpb are the results after each section's change, taken from t
 
 ### Chapter 2: Architecture
 
-A larger model on more diverse data (8 layers, width 512, 77M params, FineWeb-Edu, context 1024), comparing architectural improvements. 2.01–2.09 have experiments; 2.10–2.11 cover multi-token prediction and a recap.
+A larger model on more diverse data (8 layers, width 512, 77M params, FineWeb-Edu, context 1024), comparing architectural improvements. 2.01–2.10 have experiments; 2.11 is a recap.
 
 ### Chapter 3: Infra
 
