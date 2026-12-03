@@ -33,7 +33,7 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 <h2>2.11 回顾</h2>
 <div class="summary"><div><span class="k">这一节</span>回顾第二章，把前沿大模型拆成部件，对回每一节</div><div><span class="k">结果</span>从 3.725 降到 3.455（稠密 3.531，加 MoE 3.455），每 token 激活参数从 7720 万降到 4800 万</div></div>
 
-<p>第二章到这里结束。这一节做三件事：回顾我们的模型一路改了什么；把前沿大模型的一层拆开，每个部件对回本章的某一节；最后把 6 个 2026 年的模型摆在一起比。</p>
+<p>第二章的各个部件到这里讲完了。这一节做三件事：回顾我们的模型一路改了什么；把前沿大模型的一层拆开，每个部件对回本章的某一节；最后把 6 个 2026 年的模型摆在一起比。</p>
 
 <h3 id="ours">我们一路改了什么</h3>
 <figure style="margin:0" class="wide-fig"><svg class="chart" viewBox="0 0 760 300" role="img" aria-label="第二章每一节之后的 val loss">
@@ -152,15 +152,15 @@ function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.
 </ul>
 
 <h3 id="next">接下来</h3>
-<p>第二章一再出现同一个词：<b>省</b>。省 KV cache、省计算、省显存、省通信。可是省下来的到底是什么，为什么读一遍 KV cache 会比算一遍还慢，为什么 MLA 要专门的 kernel 才快，为什么线性注意力要"分块"才能训练，为什么 MoE 的专家要分到很多张卡上？这些都要从 GPU 是怎么工作的讲起。第三章就讲这些。</p>
+<p>第二章一再出现同一个词：<b>省</b>。省 KV cache、省计算、省显存、省通信。可是省下来的到底是什么，为什么读一遍 KV cache 会比算一遍还慢，为什么 MLA 要专门的 kernel 才快，为什么线性注意力要"分块"才能训练，为什么 MoE 的专家要分到很多张卡上？这些都要从 GPU 是怎么工作的讲起，第三章就讲这些。在那之前，下一节 2.12 把第二章选定的写法合在一起，用 2.7 倍的数据训练一次，看这些改进还剩多少。</p>
 
 <h3 id="refs">资料</h3>
 <ul class="plain refs"><li><a href="https://sebastianraschka.com/llm-architecture-gallery/">Raschka，LLM Architecture Gallery（大量模型的结构图和对照）</a></li><li><a href="https://magazine.sebastianraschka.com/p/the-big-llm-architecture-comparison">Raschka，The Big LLM Architecture Comparison</a></li><li><a href="2.01.html">本章各节的资料列表：2.01 到 2.10</a></li></ul>
 
-<div class="nextsec"><a href="2.10.html">上一节：2.10 多 token 预测</a> · <a href="3.01.html">下一节：3.01 测量</a></div>
+<div class="nextsec"><a href="2.10.html">上一节：2.10 多 token 预测</a> · <a href="2.12.html">下一节：2.12 全量训练</a></div>
 </section>
 </main>
 </div>
-<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-11-30</div></footer>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-12-02</div></footer>
 </body>
 </html>

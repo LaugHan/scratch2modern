@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2.12 全量训练 · scratch2modern</title>
+<meta name="description" content="2.12：把第二章选定的写法合在一起，数据加到 2.7 倍训练到底，和 GPT-2 小号比。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="2.12 全量训练 · scratch2modern">
+<meta property="og:description" content="2.12：把第二章选定的写法合在一起，数据加到 2.7 倍训练到底，和 GPT-2 小号比。">
+<meta property="og:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://laughan.github.io/scratch2modern/assets/og.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+<script>
+addEventListener('DOMContentLoaded', () => { if (window.hljs) document.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el)); });
+function setAll(open) { document.querySelectorAll('details.blk').forEach(d => d.open = open); }
+</script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+<style>.math{overflow-x:auto;overflow-y:hidden;margin:6px 0 14px}</style>
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="brand" href="./">scratch2modern</a><nav><a href="./#chapters">章节</a><a class="gh" href="https://github.com/LaugHan/scratch2modern" aria-label="在 GitHub 上 Star"><img src="https://img.shields.io/github/stars/LaugHan/scratch2modern?style=social&amp;label=Star" alt="GitHub Star" height="20"></a></nav></div></header>
+<div class="wrap layout">
+<aside class="side" id="side" data-cur="2.12"><ol class="subs" hidden><li><a href="#cfg">怎么做</a></li><li><a href="#keep">改进还在</a></li><li><a href="#gpt2">和 GPT-2 比</a></li><li><a href="#long">拉长到 8K</a></li><li><a href="#sum">小结</a></li><li><a href="#deep">深入</a></li></ol></aside><script src="toc.js"></script>
+<main class="content">
+<section>
+<div class="ch-intro">第二章 · 模型结构</div>
+<h2>2.12 全量训练</h2>
+<div class="summary"><div><span class="k">这一节</span>把第二章选定的写法合在一起，数据加到 2.7 倍训练到底</div><div><span class="k">结果</span>各节的改进都还在（合计低 0.259）；MoE 终点 3.359，离 GPT-2 小号的 3.258 还差 0.10</div></div>
+
+<p>这是第二章的收尾实验。前面每一节都在同样的 5.4 亿 token 上一次只换一个部件。这一节把第二章选定的写法合在一起，训练数据加到 2.7 倍，训练到底，回答两个问题：这些改进合在一起、训练得更久以后还剩多少？训练出来的模型和 OpenAI 的 GPT-2 小号比，是什么水平？</p>
+
+<figure style="margin:0 0 0px;max-width:600px"><svg class="chart" viewBox="0 0 680 300" role="img" aria-label="三种写法在 5.4 亿和 14.4 亿 token 上训练的验证集 loss">
+<line class="grid" x1="50" x2="520" y1="258.0" y2="258.0"/><text class="tick" x="42" y="262.0" text-anchor="end">3.2</text>
+<line class="grid" x1="50" x2="520" y1="217.0" y2="217.0"/><text class="tick" x="42" y="221.0" text-anchor="end">3.4</text>
+<line class="grid" x1="50" x2="520" y1="176.0" y2="176.0"/><text class="tick" x="42" y="180.0" text-anchor="end">3.6</text>
+<line class="grid" x1="50" x2="520" y1="135.0" y2="135.0"/><text class="tick" x="42" y="139.0" text-anchor="end">3.8</text>
+<line class="grid" x1="50" x2="520" y1="94.0" y2="94.0"/><text class="tick" x="42" y="98.0" text-anchor="end">4.0</text>
+<line class="grid" x1="50" x2="520" y1="53.0" y2="53.0"/><text class="tick" x="42" y="57.0" text-anchor="end">4.2</text>
+<line class="grid" x1="50" x2="520" y1="12.0" y2="12.0"/><text class="tick" x="42" y="16.0" text-anchor="end">4.4</text>
+<text class="tick" x="50.0" y="276" text-anchor="middle">0</text>
+<text class="tick" x="144.0" y="276" text-anchor="middle">0.3</text>
+<text class="tick" x="238.0" y="276" text-anchor="middle">0.6</text>
+<text class="tick" x="332.0" y="276" text-anchor="middle">0.9</text>
+<text class="tick" x="426.0" y="276" text-anchor="middle">1.2</text>
+<text class="tick" x="520.0" y="276" text-anchor="middle">1.5</text>
+<text class="tick" x="285.0" y="296" text-anchor="middle">训练过的 token（十亿）；纵轴：验证集 loss（1024 长窗口）</text>
+<line class="ref" x1="50" x2="520" y1="246.1" y2="246.1"/>
+<polyline class="s1" style="stroke-dasharray:5 4;opacity:.75" points="73.7,12.0 76.3,12.0 78.9,16.6 81.5,20.5 84.2,22.2 86.8,26.8 89.4,28.5 92.1,30.9 94.7,35.5 97.3,36.9 99.9,38.5 102.6,39.2 105.2,39.3 107.8,42.5 110.5,42.6 113.1,44.5 115.7,43.9 118.3,45.5 121.0,47.1 123.6,48.2 126.2,49.1 128.9,48.6 131.5,51.3 134.1,51.5 136.7,52.7 139.4,52.9 142.0,53.9 144.6,52.7 147.3,54.1 149.9,54.7 152.5,55.1 155.1,56.1 157.8,55.7 160.4,58.0 163.0,57.7 165.7,57.6 168.3,57.6 170.9,58.8 173.5,59.3 176.2,58.6 178.8,59.2 181.4,60.0 184.0,58.4 186.7,64.5 189.3,71.6 191.9,78.9 194.6,86.1 197.2,92.7 199.8,100.6 202.4,107.9 205.1,115.9 207.7,123.7 210.3,131.7 213.0,139.1 215.6,146.2 218.2,150.5"/>
+<polyline class="s1" points="78.3,13.9 85.3,25.9 92.4,31.8 99.4,37.9 106.5,42.9 113.6,44.6 120.6,46.2 127.7,50.2 134.8,52.9 141.8,53.2 148.9,55.8 156.0,56.5 163.0,59.3 170.1,59.8 177.2,61.0 184.2,61.3 191.3,62.7 198.3,63.3 205.4,64.6 212.5,64.7 219.5,65.6 226.6,65.7 233.7,65.9 240.7,65.9 247.8,66.9 254.9,67.4 261.9,67.5 269.0,67.6 276.0,68.7 283.1,68.3 290.2,68.1 297.2,68.3 304.3,69.4 311.4,70.6 318.4,69.2 325.5,70.4 332.6,70.5 339.6,71.1 346.7,70.9 353.7,72.2 360.8,71.2 367.9,71.5 374.9,71.8 382.0,73.4 389.1,71.3 396.1,73.2 403.2,74.6 410.3,73.6 417.3,78.7 424.4,86.1 431.5,92.2 438.5,100.0 445.6,107.8 452.6,115.6 459.7,122.9 466.8,131.9 473.8,140.4 480.9,148.7 488.0,157.8 495.0,166.3 502.1,172.4"/>
+<polyline class="s2" style="stroke-dasharray:5 4;opacity:.75" points="60.5,23.0 63.1,39.2 65.8,50.9 68.4,59.5 71.0,67.0 73.7,71.7 76.3,75.9 78.9,81.1 81.5,84.6 84.2,87.1 86.8,90.5 89.4,92.1 92.1,94.7 94.7,96.7 97.3,98.6 99.9,100.4 102.6,101.5 105.2,102.6 107.8,103.5 110.5,105.7 113.1,107.3 115.7,107.1 118.3,108.0 121.0,109.1 123.6,110.1 126.2,111.2 128.9,111.2 131.5,113.1 134.1,113.2 136.7,113.5 139.4,114.1 142.0,115.2 144.6,114.9 147.3,115.6 149.9,116.2 152.5,117.1 155.1,117.7 157.8,117.3 160.4,118.6 163.0,119.7 165.7,119.8 168.3,119.8 170.9,119.9 173.5,120.5 176.2,120.8 178.8,121.1 181.4,121.4 184.0,121.7 186.7,125.1 189.3,129.4 191.9,134.0 194.6,139.7 197.2,144.6 199.8,149.9 202.4,155.1 205.1,161.2 207.7,167.4 210.3,173.9 213.0,180.4 215.6,186.5 218.2,190.2"/>
+<polyline class="s2" points="64.1,39.1 71.2,64.7 78.3,77.6 85.3,87.7 92.4,94.0 99.4,98.7 106.5,103.6 113.6,106.0 120.6,108.0 127.7,111.4 134.8,112.7 141.8,115.0 148.9,116.7 156.0,117.9 163.0,119.4 170.1,119.1 177.2,120.8 184.2,121.5 191.3,122.3 198.3,123.1 205.4,123.0 212.5,124.8 219.5,125.5 226.6,125.5 233.7,125.5 240.7,126.5 247.8,127.6 254.9,128.4 261.9,128.2 269.0,127.3 276.0,129.1 283.1,128.4 290.2,129.2 297.2,129.7 304.3,129.9 311.4,130.9 318.4,130.3 325.5,131.4 332.6,131.8 339.6,132.6 346.7,132.4 353.7,133.0 360.8,131.6 367.9,132.5 374.9,132.6 382.0,132.7 389.1,133.0 396.1,133.5 403.2,132.5 410.3,133.7 417.3,136.9 424.4,141.0 431.5,145.6 438.5,150.3 445.6,155.0 452.6,160.4 459.7,165.9 466.8,172.2 473.8,178.8 480.9,186.6 488.0,194.5 495.0,203.0 502.1,209.5"/>
+<polyline class="s3" style="stroke-dasharray:5 4;opacity:.75" points="57.9,12.0 60.5,32.0 63.1,49.0 65.8,62.1 68.4,71.4 71.0,78.7 73.7,84.5 76.3,88.5 78.9,93.4 81.5,97.1 84.2,99.7 86.8,102.9 89.4,105.1 92.1,106.9 94.7,109.8 97.3,111.2 99.9,112.9 102.6,113.9 105.2,114.6 107.8,115.6 110.5,117.6 113.1,119.3 115.7,118.4 118.3,119.8 121.0,120.2 123.6,122.0 126.2,123.2 128.9,123.1 131.5,124.7 134.1,124.2 136.7,124.4 139.4,125.6 142.0,126.6 144.6,126.2 147.3,127.1 149.9,127.5 152.5,127.8 155.1,128.9 157.8,128.2 160.4,129.0 163.0,129.8 165.7,129.4 168.3,130.7 170.9,130.8 173.5,131.0 176.2,131.3 178.8,131.4 181.4,131.6 184.0,132.3 186.7,135.4 189.3,140.0 191.9,145.5 194.6,151.2 197.2,156.3 199.8,162.0 202.4,168.1 205.1,174.4 207.7,181.4 210.3,188.3 213.0,195.3 215.6,201.7 218.2,205.7"/>
+<polyline class="s3" points="64.1,50.0 71.2,76.6 78.3,90.5 85.3,100.4 92.4,106.3 99.4,111.1 106.5,115.4 113.6,117.2 120.6,119.1 127.7,122.3 134.8,123.4 141.8,125.4 148.9,126.3 156.0,128.1 163.0,129.6 170.1,129.4 177.2,130.8 184.2,131.9 191.3,132.5 198.3,133.3 205.4,133.5 212.5,134.5 219.5,135.0 226.6,135.0 233.7,135.6 240.7,135.9 247.8,136.8 254.9,137.7 261.9,137.9 269.0,136.7 276.0,138.3 283.1,137.4 290.2,138.2 297.2,137.9 304.3,138.8 311.4,139.2 318.4,139.2 325.5,139.4 332.6,140.5 339.6,139.8 346.7,140.3 353.7,141.0 360.8,140.7 367.9,141.4 374.9,140.6 382.0,140.2 389.1,140.4 396.1,141.1 403.2,141.0 410.3,142.1 417.3,145.4 424.4,149.5 431.5,154.7 438.5,159.6 445.6,164.6 452.6,170.7 459.7,176.8 466.8,184.0 473.8,191.4 480.9,199.7 488.0,209.3 495.0,218.6 502.1,225.5"/>
+<text class="lab" x="528" y="250.1">GPT-2 小号 <tspan class="val">3.258</tspan></text>
+<text class="lab" x="528" y="229.5">MoE 终点 <tspan class="val">3.359</tspan></text>
+<text class="lab" x="528" y="212.5">稠密终点 <tspan class="val">3.437</tspan></text>
+<text class="lab" x="528" y="176.4">起点 <tspan class="val">3.618</tspan></text>
+</svg></figure>
+<p class="cap">实线是这一节的 14.4 亿 token，虚线是各节原来的 5.4 亿 token，点线是 GPT-2 小号。三种写法的差距在长训练里几乎不变。</p>
+
+<h3 id="cfg">怎么做</h3>
+<p>模型大小不变，都是 8 层、宽 512，和前面各节一样一张卡训练。比三种写法：</p>
+<ul class="plain">
+  <li><b>起点</b>：2.01 的写法。学出来的绝对位置，没有可学权重的 norm，ReLU，8 组 K、V，embedding 和输出层不共享，7720 万参数。</li>
+  <li><b>稠密终点</b>：第二章选定的写法。RoPE（2.02），Llama 的 norm 写法（2.03），SwiGLU（2.04），K、V 两组（2.05），embedding 和输出层共享（2.06），4790 万参数。</li>
+  <li><b>MoE 终点</b>：把稠密终点的 MLP 换成 2.07 的 31 选 3 加 1 个共享专家。每个 token 只用到 4800 万参数，总共 1.66 亿。</li>
+</ul>
+<p>再从 MoE 终点学习率开始降之前的存档接着训练一份，最后 20% 改用 8192 长的序列，做法和 2.09 一样（RoPE 用 YaRN 调，一半的窗口取自长文档），这就是第二章最终的完整模型。</p>
+<p><b>数据</b>：2.01 的训练集，加上同一个数据集的第二个分片，共 14.5 亿 token。训练 44032 步，每步 32 × 1024 个 token，是原来 16384 步的 2.7 倍，训练集大约过一遍。学习率、weight decay、调度都沿用第二章的设置：模型大小没变，不用重新调。</p>
+<p><b>评估</b>：验证集还是那 512 个 1024 长的窗口，结果可以和前面各节直接比。另外测一个常用的常识题 <b>HellaSwag</b>：给一段情景的开头，从 4 个结尾里挑最合理的，共 10042 道题，瞎猜是 25%。</p>
+
+<h3 id="keep">各节的改进都还在</h3>
+<div class="tblwrap"><table class="tbl"><thead><tr><th></th><th>参数（每 token 用到 / 总共）</th><th>5.4 亿 token</th><th>14.4 亿 token</th><th>HellaSwag</th><th>训练时间</th></tr></thead><tbody>
+<tr><td>GPT-2 小号（OpenAI）</td><td>1.24 亿</td><td>—</td><td>3.258</td><td>29.6%</td><td>—</td></tr>
+<tr><td>起点（2.01）</td><td>7720 万</td><td>3.725</td><td>3.618</td><td>26.4%</td><td>8528 秒</td></tr>
+<tr><td>稠密终点（2.06）</td><td>4790 万</td><td>3.531</td><td>3.437</td><td>26.7%</td><td>9251 秒</td></tr>
+<tr class="me"><td>MoE 终点（2.07）</td><td>4800 万 / 1.66 亿</td><td>3.455</td><td>3.359</td><td>26.8%</td><td>12227 秒</td></tr>
+</tbody></table></div>
+<ul class="plain">
+  <li><b>改进几乎不变。</b>起点到稠密终点，val loss 低 0.181（5.4 亿 token 时是 0.194）；再换成 MoE，又低 0.078（原来 0.076）。第二章的结论是在小数据上一节一节得出的，数据多了 2.7 倍，它们仍然成立，而且能叠加。</li>
+  <li><b>多训练 2.7 倍，三种写法都只降了约 0.1</b>（0.094 到 0.107）。结构上的改进合计 0.259，比多训练 2.7 倍值钱得多；而且稠密终点的参数比起点还少 38%，训练时间只多 8%。</li>
+  <li><b>MoE 多花 32% 的训练时间</b>（5.4 亿 token 时是 36%），每个 token 的计算量却和稠密的一样。</li>
+  <li><b>收益集中在最后 20%。</b>图里实线在 5.4 亿 token 处，比虚线的终点高 0.32 到 0.41：学习率还没开始降。和 1.07、1.12 一样，WSD 在恒定段积累，在衰减段兑现。</li>
+</ul>
+
+<h3 id="gpt2">和 GPT-2 小号比</h3>
+<p>我们从第二章开始就用 GPT-2 的分词器，所以可以把 OpenAI 公开的 GPT-2 小号直接放到我们的验证集上算 loss，每个 token 都一样。它是 3.258，我们最好的 MoE 终点是 3.359，<b>还差 0.10</b>；稠密终点差 0.179，起点差 0.359。</p>
+<p>这个比较对 GPT-2 不利：它是在 WebText 上训练的，没见过 FineWeb-Edu。但它的参数是我们稠密模型的 2.6 倍，训练用了多少 token 论文没有给出。同样的模型大小下，第二章的改进把差距从 0.36 缩到了 0.10。</p>
+<p><b>HellaSwag 上看不出差别。</b>我们的四个模型都在 26.3% 到 26.8% 之间，只比瞎猜高 1 到 2 个百分点；GPT-2 小号是 29.6%。val loss 差 0.26 的起点和 MoE 终点，HellaSwag 只差 0.35 个百分点，而一万道题的标准误差约 0.44 个百分点，这点差别分不出来。这个规模的模型还做不了这类常识题。我们测 GPT-2 小号的代码和 Karpathy 的 build-nanogpt 结果一致（29.6% 对 29.55%），所以不是评测写错了。</p>
+
+<h3 id="long">拉长到 8K</h3>
+<p>最后 20% 改用 8192 长的序列，训练了 2831 秒，用 1024 时这一段约 2497 秒。结果和 2.09 几乎一模一样：</p>
+<ul class="plain">
+  <li>8192 长窗口的 val loss 3.344。</li>
+  <li>长文档上，目标在 4K 到 8K 的位置，远处的上文让 loss 低了 0.083（2.09 是 0.094）；照抄 4096 个 token 以外的内容，loss 是 1.478（2.09 是 1.471）。</li>
+  <li>代价也一样：1024 长窗口的 val loss 从 3.359 升到 3.421，高 0.062（2.09 是 0.060）。2.09 的猜测是长文档和普通网页的分布不同，多放长文档等于换掉了一部分训练数据。</li>
+</ul>
+
+<p>生成的文字（MoE 终点，温度 0.8）：</p>
+<div class="story">In 1492, Johanes van der Werke published his book Spirit of Persons (1582) on 17th and 18th centuries in a book, &quot;The Holy Land: A History,&quot; which, for his part, seems to have been largely a reflection of the movement for reconciliation (however far they may have been) in the Seven Years&#x27; War.</div>
+<p>句子通顺，像一篇百科文章，但事实全是编的：1492 年出版了一本写于 1582 年的书。4800 万激活参数学会了文体，还记不住多少事实。</p>
+
+<h3 id="sum">小结</h3>
+<ul class="plain">
+  <li>第二章选定的写法，数据加到 2.7 倍以后，各部分的改进几乎不变：起点到稠密终点 0.181，加 MoE 再 0.078，合计 0.259。</li>
+  <li>多训练 2.7 倍只降约 0.1。同样的模型大小，结构上的改进更划算。</li>
+  <li>MoE 终点 3.359，离 GPT-2 小号的 3.258 还差 0.10；HellaSwag 都在 26% 左右，这个规模还分不出差别。</li>
+  <li>最后 20% 拉长到 8192，效果和代价都和 2.09 一样。</li>
+</ul>
+<p>第二章到这里结束：同样 8 层、宽 512，从 2.01 的 3.618 降到 3.359，模型还能读 8000 多个 token 的上文。局限是只有一个 seed，也只放大了数据、没有放大模型。第三章讲这些模型怎么跑在 GPU 上。</p>
+
+<details class="blk" id="deep"><summary><span class="bn">+</span><span class="bt">深入</span><span class="bd">数据怎么拼；HellaSwag 怎么测</span></summary>
+<p><b>数据怎么拼。</b>第二个分片是 2.09 下载的，当时只用来挑评估用的长文档。这一节把它整个分词接在原来的训练集后面，但至少 16384 个 token 的 1422 篇文档不放进去，因为 2.09 和这一节都在它们上面评估长上下文。验证集不变，还是第一个分片的前 1 万篇。</p>
+<p><b>HellaSwag 怎么测。</b>把开头和每个结尾拼起来送进模型，只在结尾的 token 上算 loss，按 token 数平均，loss 最低的就是模型的选择。按长度平均是为了不偏向短的结尾。开头前面不加文档分隔符，和 Karpathy 的 build-nanogpt 一样，所以 GPT-2 小号的结果可以直接对照。</p>
+</details>
+
+<div class="nextsec"><a href="2.11.html">上一节：2.11 回顾</a> · <a href="3.01.html">下一节：3.01 测量</a></div>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">起点代码来自 Andrej Karpathy 的 <a href="https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95">microgpt</a>。实验代码和日志都在 <a href="https://github.com/LaugHan/scratch2modern">GitHub</a>。作者 <a href="https://github.com/LaugHan">@LaugHan</a> · <a href="https://github.com/LaugHan/scratch2modern/blob/main/LICENSE">MIT 许可证</a> · 最后更新 2026-12-02</div></footer>
+</body>
+</html>
